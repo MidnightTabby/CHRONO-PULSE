@@ -20,3 +20,10 @@ Fast PowerShell & media-inspection dashboard outputting **unquoted TSV** (alongs
 Portable PowerShell script to standardize media file timestamps from **filenames**, **XML sidecars**, or **embedded metadata**—with **video duration offset support**.
 - Aligns file creation/modification times consistently across photo and video archives.
 - Leverages the internal Go helper (`mediapluse`) for fast metadata lookup with clean fallback/integration paths.
+
+---
+
+## Migration Roadmap
+*Phase 1* — Helper & Dashboard Integration: Consolidate the Go helper and MediaDashboard so metadata extraction runs natively without external exiftool / ffprobe / ffmpeg / iTextSharp dependencies.
+
+*Phase 2* — Timestamp Fixer Integration: Integrate MediaTimestampFixer onto the same helper foundation for fast, consistent timestamp standardization.
