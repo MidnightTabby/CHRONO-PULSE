@@ -1,0 +1,2 @@
+date	script	helper	option	type	totalMB	files	durationSsec	sec/file
+2026-11-23 11:53:33	MediaDashboard_v0.04beta	ffprobe	none (AudioCheck: False)	NAS(1GbpsLAN)	1,180	8,238	2256.31	0.27
