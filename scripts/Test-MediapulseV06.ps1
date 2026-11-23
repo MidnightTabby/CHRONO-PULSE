@@ -1,0 +1,144 @@
+<#
+.SYNOPSIS
+    Verification runner for mediapluse_v06.go (MediaDashboard logic integrated)
+.DESCRIPTION
+    Compiles mediapluse_v06.go if missing or -Rebuild is specified, scans target files/folders,
+    and verifies MediaDashboard fields (Resolution, FPS, HDR_Mode, YT_Ready_Mode, YT_Audio_48k)
+    as well as unquoted TSV and JSON outputs.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $false)]
+    [string[]]$TargetPaths = @("."),
+
+    [Parameter(Mandatory = $false)]
+    [string]$GoSource = ".\mediapluse_v06.go",
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExePath = ".\mediapluse_v06.exe",
+
+    [Parameter(Mandatory = $false)]
+    [string]$OutputTsv = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Recurse,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Rebuild,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$RawJson
+)
+
+$ErrorActionPreference = "Stop"
+$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
+
+$mediaExts = @(".jpg", ".jpeg", ".png", ".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm", ".pdf")
+
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host " mediapluse_v06 Dashboard Verification Runner" -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+
+# 1. Build mediapluse_v06.exe if needed
+if ($Rebuild -or (-not (Test-Path -LiteralPath $ExePath))) {
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
+        Write-Error "Go toolchain ('go') not found in PATH, and '$ExePath' does not exist."
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $GoSource)) {
+        Write-Error "Go source '$GoSource' not found."
+        exit 1
+    }
+    Write-Host "[Build] Compiling $GoSource -> $ExePath ..." -ForegroundColor Yellow
+    & go build -o $ExePath $GoSource
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "go build failed with exit code $LASTEXITCODE."
+        exit 1
+    }
+    Write-Host "[Build] OK" -ForegroundColor Green
+}
+
+# 2. Collect target files
+$fileList = New-Object System.Collections.Generic.List[string]
+foreach ($p in $TargetPaths) {
+    if (-not (Test-Path -LiteralPath $p)) {
+        Write-Warning "Path not found (skipped): $p"
+        continue
+    }
+    $item = Get-Item -LiteralPath $p -Force
+    if ($item.PSIsContainer) {
+        $gciParams = @{
+            Path        = $item.FullName
+            File        = $true
+            ErrorAction = "SilentlyContinue"
+        }
+        if ($Recurse) { $gciParams["Recurse"] = $true }
+        Get-ChildItem @gciParams |
+            Where-Object { $mediaExts -contains $_.Extension.ToLower() } |
+            ForEach-Object { [void]$fileList.Add($_.FullName) }
+    } else {
+        [void]$fileList.Add($item.FullName)
+    }
+}
+
+$uniqueFiles = @($fileList | Select-Object -Unique)
+if ($uniqueFiles.Count -eq 0) {
+    Write-Warning "No target files found to inspect."
+    exit 0
+}
+
+Write-Host "[Scan] Target files: $($uniqueFiles.Count)" -ForegroundColor Cyan
+
+# 3. Execute mediapluse_v06.exe (-format json)
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$jsonText = ($uniqueFiles -join [Environment]::NewLine) | & $ExePath -format json
+$sw.Stop()
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "mediapluse_v06.exe exited with code $LASTEXITCODE."
+    exit 1
+}
+
+if ($RawJson) {
+    Write-Output $jsonText
+    exit 0
+}
+
+# 4. Optional unquoted UTF-8 BOM TSV export
+if (-not [string]::IsNullOrWhiteSpace($OutputTsv)) {
+    $tsvText = ($uniqueFiles -join [Environment]::NewLine) | & $ExePath -format tsv
+    if ($LASTEXITCODE -eq 0) {
+        $tsvDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($OutputTsv))
+        if (-not [string]::IsNullOrWhiteSpace($tsvDir) -and -not (Test-Path -LiteralPath $tsvDir)) {
+            New-Item -ItemType Directory -Path $tsvDir -Force | Out-Null
+        }
+        $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+        [System.IO.File]::WriteAllText($OutputTsv, ($tsvText -join [Environment]::NewLine) + [Environment]::NewLine, $utf8Bom)
+        Write-Host "[TSV] Exported -> $OutputTsv" -ForegroundColor Cyan
+    }
+}
+
+$records = $jsonText | ConvertFrom-Json
+
+# 5. Display dashboard summary table
+$summary = foreach ($r in $records) {
+    [PSCustomObject]@{
+        FileName      = $r.file_name
+        SizeMB        = $r.dashboard.size_mb
+        Duration      = $r.dashboard.duration_hms
+        Resolution    = $r.dashboard.resolution
+        FPS           = $r.dashboard.fps
+        VCodec        = $r.dashboard.v_codec
+        HDRMode       = $r.dashboard.hdr_mode
+        ACodec        = $r.dashboard.a_codec
+        SampleRate    = $r.dashboard.a_sample_rate
+        YTReady       = $r.dashboard.yt_ready_mode
+        YT48k         = $r.dashboard.yt_audio_48k
+        CapturedAt    = $r.media.captured_at
+        Status        = $r.status
+    }
+}
+
+$summary | Format-Table -AutoSize -Wrap
+
+Write-Host ("Completed {0} file(s) in {1:N2} ms" -f $records.Count, $sw.Elapsed.TotalMilliseconds) -ForegroundColor Green
