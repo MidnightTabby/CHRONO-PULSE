@@ -5,3 +5,6 @@ date	script	helper	option	type	totalMB	total-file	target-file	durationSsec	sec/f
 2026-11-24 02:03:39	Test-MediapulseV18	mediapluseV18.go	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,428	8,428	183.78	0.02
 2026-11-24 02:49:36	Test-MediapulseV19	mediapluseV19.go	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,428	8,428	270.65	0.03
 2026-11-24 03:12:02	Test-MediapulseV20	mediapluseV20.go	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,428	8,428	269.48	0.03
+2026-11-27 01:16:30	mediapulse v0.31	-HtmlMode Enhanced -Recurse -OpenHtml	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,424	8,424	419.16	0.05
+2026-11-27 01:30:19	mediapulse v0.31	-HtmlMode Dashboard -Recurse -OpenHtml	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,424	8,424	416.90	0.05
+2026-11-27 01:42:06	mediapulse v0.31	-HtmlMode Simple -Recurse -OpenHtml	none (AudioCheck: False)	NAS (1GbpsLAN)	1,180	8,424	8,424	414.42	0.05
