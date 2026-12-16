@@ -29,9 +29,9 @@ import (
 )
 
 const (
-	helperVersion          = "1.02"
-	helperRelease          = "28100009" // 新しいリリース識別子へ更新
-	helperSchemaVersion    = 1          // JSONスキーマやCLI契約が変わった場合のみインクリメント
+	helperVersion          = "1.02.19.0"
+	helperRelease          = "1.02.19.0" // 新しいリリース識別子へ更新
+	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
 	maxMP4ScanDepth        = 10
@@ -117,6 +117,13 @@ type AudioTagsInfo struct {
 	AtmosSource   string         `json:"atmos_source"`
 	HasDolby51    bool           `json:"has_dolby_51"`
 	Dolby51Source string         `json:"dolby_51_source"`
+	Title         string         `json:"title,omitempty"`
+	Artist        string         `json:"artist,omitempty"`
+	Album         string         `json:"album,omitempty"`
+	Year          string         `json:"year,omitempty"`
+	TrackNumber   string         `json:"tracknumber,omitempty"`
+	Composer      string         `json:"composer,omitempty"`
+	Lyricist      string         `json:"lyricist,omitempty"`
 	Badges        []FeatureBadge `json:"badges,omitempty"`
 }
 
@@ -143,6 +150,13 @@ type DashboardInfo struct {
 	MeasuredDB      string `json:"measured_db"`
 	PeakDB          string `json:"peak_db"`
 	AudioFlag       string `json:"audio_flag"`
+	Title           string `json:"audio_title,omitempty"`
+	Artist          string `json:"audio_artist,omitempty"`
+	Album           string `json:"audio_album,omitempty"`
+	Year            string `json:"audio_year,omitempty"`
+	TrackNumber     string `json:"audio_tracknumber,omitempty"`
+	Composer        string `json:"audio_composer,omitempty"`
+	Lyricist        string `json:"audio_lyricist,omitempty"`
 	YTReadyMode     string `json:"yt_ready_mode"`
 	YTProgressive   string `json:"yt_progressive"`
 	YTCFR           string `json:"yt_cfr"`
@@ -226,6 +240,13 @@ type nativeMeta struct {
 	HasReplayGain   bool
 	ReplayGainTrack string
 	ReplayGainAlbum string
+	Title           string
+	Artist          string
+	Album           string
+	Year            string
+	TrackNumber     string
+	Composer        string
+	Lyricist        string
 	HasGPS          bool
 	AudioTags       AudioTagsInfo
 }
@@ -1968,6 +1989,26 @@ func formatAudioSampleRateKHz(sampleRateHz int) string {
 	return s + "kHz"
 }
 
+func formatTrackNumber(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	parts := strings.SplitN(s, "/", 2)
+	cur := strings.TrimSpace(parts[0])
+	if cur == "" {
+		return ""
+	}
+	if len(parts) == 1 {
+		return cur
+	}
+	tot := strings.TrimSpace(parts[1])
+	if tot == "" {
+		return cur
+	}
+	return fmt.Sprintf("%s /%s", cur, tot)
+}
+
 func decodeID3Text(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
@@ -2326,6 +2367,30 @@ func parseID3v2File(f *os.File, size int64, meta *nativeMeta) {
 		}
 		fData := buf[pos : pos+fSize]
 		switch frameID {
+		case "TIT2":
+			if txt := decodeID3Text(fData); txt != "" && meta.Title == "" {
+				meta.Title = txt
+			}
+		case "TPE1":
+			if txt := decodeID3Text(fData); txt != "" && meta.Artist == "" {
+				meta.Artist = txt
+			}
+		case "TALB":
+			if txt := decodeID3Text(fData); txt != "" && meta.Album == "" {
+				meta.Album = txt
+			}
+		case "TRCK":
+			if txt := decodeID3Text(fData); txt != "" && meta.TrackNumber == "" {
+				meta.TrackNumber = formatTrackNumber(txt)
+			}
+		case "TCOM":
+			if txt := decodeID3Text(fData); txt != "" && meta.Composer == "" {
+				meta.Composer = txt
+			}
+		case "TEXT":
+			if txt := decodeID3Text(fData); txt != "" && meta.Lyricist == "" {
+				meta.Lyricist = txt
+			}
 		case "TDRC", "TYER":
 			txt := decodeID3Text(fData)
 			if txt != "" && meta.CreateTime.IsZero() {
@@ -2900,6 +2965,13 @@ func processSingleFile(
 
 	addBadge("CP", fmt.Sprintf("Chrono-Pulse Helper v%s (%s)", helperVersion, helperRelease))
 
+	if meta.Artist != "" {
+		addBadge("ARTIST:"+meta.Artist, fmt.Sprintf("Artist: %s", meta.Artist))
+	}
+	if meta.Composer != "" {
+		addBadge("COMPOSER:"+meta.Composer, fmt.Sprintf("Composer: %s", meta.Composer))
+	}
+
 	if !selfContained && !fast && (kind == "image" || kind == "video" || kind == "audio") {
 		if etOk, etPath := hasExiftool(); etOk && isExiftoolFolderReady(etPath) {
 			extSem <- struct{}{}
@@ -3084,6 +3156,14 @@ func processSingleFile(
 	}
 
 	meta.AudioTags.Badges = badges
+	meta.AudioTags.Title = meta.Title
+	meta.AudioTags.Artist = meta.Artist
+	meta.AudioTags.Album = meta.Album
+	meta.AudioTags.Year = meta.Year
+	meta.AudioTags.TrackNumber = meta.TrackNumber
+	meta.AudioTags.Composer = meta.Composer
+	meta.AudioTags.Lyricist = meta.Lyricist
+	meta.AudioTags.Badges = badges
 
 	return MediaItem{
 		FileName:      fileName,
@@ -3151,6 +3231,13 @@ func processSingleFile(
 			MeasuredDB:      measuredDB,
 			PeakDB:          peakDB,
 			AudioFlag:       audioFlag,
+			Title:           meta.Title,
+			Artist:          meta.Artist,
+			Album:           meta.Album,
+			Year:            meta.Year,
+			TrackNumber:     meta.TrackNumber,
+			Composer:        meta.Composer,
+			Lyricist:        meta.Lyricist,
 			YTReadyMode:     ytMode,
 			YTProgressive:   ytProg,
 			YTCFR:           ytCfr,
