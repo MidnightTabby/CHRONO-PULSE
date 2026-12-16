@@ -1,3 +1,6 @@
 
 src/ui-simple/publish-single/
 *.exe
+
+src/ui-simple/publish-single/
+*.exe
