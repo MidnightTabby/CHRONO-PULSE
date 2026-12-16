@@ -29,13 +29,14 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.19.0"
-	helperRelease          = "1.02.19.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.02.20.0"
+	helperRelease          = "1.02.20.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
 	maxMP4ScanDepth        = 10
 	defaultExternalProcs   = 4
+	era2000sScoreThreshold = 35
 )
 
 type KindMask uint32
@@ -66,6 +67,13 @@ const (
 type FeatureBadge struct {
 	Code    string `json:"code"`
 	Tooltip string `json:"tooltip"`
+}
+
+type EraEstimate2000s struct {
+	Matched bool     `json:"matched"`
+	Label   string   `json:"label,omitempty"`
+	Score   int      `json:"score"`
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 type DateField struct {
@@ -167,23 +175,24 @@ type DashboardInfo struct {
 }
 
 type MediaItem struct {
-	ScanSeq       int            `json:"scan_seq"`
-	FileName      string         `json:"file_name"`
-	FullName      string         `json:"full_name"`
-	Path          string         `json:"path"`
-	SHA256        string         `json:"sha256,omitempty"`
-	XXHash        *XxHashValue   `json:"xxhash_hash,omitempty"`
-	Hybrid        *HybridHash    `json:"hybrid_hash,omitempty"`
-	ExtMismatch   bool           `json:"ext_mismatch"`
-	FeatureBadges []FeatureBadge `json:"feature_badges"`
-	Audit         AuditInfo      `json:"audit"`
-	FsEval        FsEvalInfo     `json:"fs_eval"`
-	Media         MediaInfo      `json:"media"`
-	AudioTags     AudioTagsInfo  `json:"audio_tags,omitempty"`
-	Tag           TagDates       `json:"tag"`
-	External      ExternalDates  `json:"external"`
-	FS            FsDates        `json:"fs"`
-	Dashboard     DashboardInfo  `json:"dashboard"`
+	ScanSeq       int               `json:"scan_seq"`
+	FileName      string            `json:"file_name"`
+	FullName      string            `json:"full_name"`
+	Path          string            `json:"path"`
+	SHA256        string            `json:"sha256,omitempty"`
+	XXHash        *XxHashValue      `json:"xxhash_hash,omitempty"`
+	Hybrid        *HybridHash       `json:"hybrid_hash,omitempty"`
+	ExtMismatch   bool              `json:"ext_mismatch"`
+	FeatureBadges []FeatureBadge    `json:"feature_badges"`
+	Era2000s      *EraEstimate2000s `json:"era_2000s,omitempty"`
+	Audit         AuditInfo         `json:"audit"`
+	FsEval        FsEvalInfo        `json:"fs_eval"`
+	Media         MediaInfo         `json:"media"`
+	AudioTags     AudioTagsInfo     `json:"audio_tags,omitempty"`
+	Tag           TagDates          `json:"tag"`
+	External      ExternalDates     `json:"external"`
+	FS            FsDates           `json:"fs"`
+	Dashboard     DashboardInfo     `json:"dashboard"`
 }
 
 type CandidateSource string
@@ -249,6 +258,7 @@ type nativeMeta struct {
 	Lyricist        string
 	HasGPS          bool
 	AudioTags       AudioTagsInfo
+	JPEGSOFMarker   byte
 }
 
 var (
@@ -263,37 +273,27 @@ var (
 	ffmpegAvailablePath   string
 
 	// Precompiled linear-time regular expressions (compiled once at package init)
-	// Full 14-digit timestamp: YYYY-MM-DD_HH-MM-SS / YYYYMMDDHHMMSS etc.
 	reFilenameFull14 = regexp.MustCompile(`(20\d{2}|19\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)`)
-	// 8-digit date: YYYY-MM-DD / YYYYMMDD etc.
-	reFilenameDate8 = regexp.MustCompile(`(20\d{2}|19\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)`)
-	// 13-digit epoch milliseconds
-	reEpochMs13 = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{11}|20\d{11})(?:$|[^0-9])`)
-	// 10-digit epoch seconds
-	reEpochSec10 = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{8}|20\d{8})(?:$|[^0-9])`)
+	reFilenameDate8  = regexp.MustCompile(`(20\d{2}|19\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)`)
+	reEpochMs13      = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{11}|20\d{11})(?:$|[^0-9])`)
+	reEpochSec10     = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{8}|20\d{8})(?:$|[^0-9])`)
 
-	// Batch capture of 14-digit timestamp pairs (start + end)
 	reStartEndPair14 = regexp.MustCompile(
 		`((?:19|20)\d{2})[-_]?([01]\d)[-_. ]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)` +
 			`[^0-9]+` +
 			`((?:19|20)\d{2})[-_]?([01]\d)[-_. ]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)`,
 	)
-
-	// Batch capture of 8-digit date pairs (start + end)
 	reStartEndPair8 = regexp.MustCompile(
 		`((?:19|20)\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)` +
 			`[^0-9]+` +
 			`((?:19|20)\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)`,
 	)
 
-	// CCTV / Surveillance / Doorbell / NVR / Channel & major makers
 	reCCTVPattern = regexp.MustCompile(
 		`(?i)(?:^|[_-])(?:cctv|nvr|dvr|doorbell|ch\d{1,2})(?:$|[_-]|[^a-z0-9])` +
 			`|` +
 			`(?:^|[/\\_-])(?:hikvision|dahua|axis|hanwha|wisenet|bosch|avigilon|ring|arlo|nest|verkada|reolink|wyze|lorex|amcrest)(?:$|[/\\_-]|\d)`,
 	)
-
-	// Dashcam / SD event folders / major US brands / channel-position suffixes (e.g. _001A, _F)
 	reDashcamPattern = regexp.MustCompile(
 		`(?i)(?:^|[_-])(?:dashcam|dash_cam|100event|102saved|103parkm|104tlpse|105unsvd)(?:$|[_-]|[^a-z0-9])` +
 			`|` +
@@ -303,12 +303,142 @@ var (
 			`|` +
 			`_(?:[0-9]{3})?(?:nf|ef|if|pf|mf|nr|er|ir|pr|mr|f|r|a|b|c)$`,
 	)
-
-	// WebCam / UVC patterns
 	reWebCamPattern = regexp.MustCompile(
 		`(?i)(?:^|[_-])(?:webcam|web_cam|uvc)(?:$|[_-]|[^a-z0-9])`,
 	)
+
+	// 2000年DCF黎明期〜2010年頃までの推定用シグナル
+	reDCF2000sName = regexp.MustCompile(
+		`(?i)^(?:IMG|DSC|DSCF|DSCN|PICT|MVI|MOV)_[0-9]{3,5}\.[A-Z0-9]+$`,
+	)
+	reLegacyVideoEncoder2000s = regexp.MustCompile(
+		`(?i)(?:lavf5[0-2]\.|x264 core [0-9]{1,2}\b|quicktime|handbrake 0\.[0-8])`,
+	)
+	era2000sStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	era2010sEnd   = time.Date(2010, 12, 31, 23, 59, 59, 0, time.UTC)
 )
+
+func isPost2010Year(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	return t.UTC().Year() >= 2011
+}
+
+func isWithin2000To2010(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	u := t.UTC()
+	return !u.Before(era2000sStart) && !u.After(era2010sEnd)
+}
+
+func evaluateEra2000sEstimate(kind, fileName string, meta *nativeMeta, extCreate time.Time, fsMod time.Time) EraEstimate2000s {
+	kindLower := strings.ToLower(strings.TrimSpace(kind))
+	if kindLower != "image" && kindLower != "video" {
+		return EraEstimate2000s{Matched: false, Score: 0}
+	}
+
+	var shootT, createT time.Time
+	var w, h int
+	var hasEXIF bool
+	var camModel, editSW, vCodec, vProfile string
+	var sofMarker byte
+
+	if meta != nil {
+		shootT = meta.ShootTime
+		createT = meta.CreateTime
+		w = meta.Width
+		h = meta.Height
+		camModel = meta.CameraModel
+		editSW = meta.EditingSoftware
+		vCodec = meta.VCodec
+		vProfile = meta.VProfile
+		sofMarker = meta.JPEGSOFMarker
+		hasEXIF = !shootT.IsZero() || !createT.IsZero() || strings.TrimSpace(camModel) != "" || meta.HasGPS
+	}
+
+	if isPost2010Year(shootT) || isPost2010Year(extCreate) {
+		return EraEstimate2000s{Matched: false, Score: 0}
+	}
+	if shootT.IsZero() && extCreate.IsZero() && isPost2010Year(createT) {
+		return EraEstimate2000s{Matched: false, Score: 0}
+	}
+
+	score := 0
+	var reasons []string
+
+	if isWithin2000To2010(shootT) || isWithin2000To2010(createT) || isWithin2000To2010(extCreate) {
+		score += 30
+		reasons = append(reasons, "date_2000_2010")
+	} else if shootT.IsZero() && extCreate.IsZero() {
+		score += 15
+		reasons = append(reasons, "missing_shoot_or_name_date")
+	}
+
+	if reDCF2000sName.MatchString(fileName) {
+		score += 20
+		reasons = append(reasons, "dcf_naming")
+	}
+	if hasEXIF || strings.TrimSpace(camModel) != "" {
+		score += 10
+		reasons = append(reasons, "exif_or_camera")
+	}
+
+	if w > 0 && h > 0 {
+		ratio := math.Max(float64(w)/float64(h), float64(h)/float64(w))
+		if math.Abs(ratio-1.5) <= 0.04 || math.Abs(ratio-(4.0/3.0)) <= 0.04 {
+			score += 15
+			reasons = append(reasons, "ratio_3_2_or_4_3")
+		}
+		maxDim := w
+		if h > maxDim {
+			maxDim = h
+		}
+		if maxDim <= 1600 {
+			score += 10
+			reasons = append(reasons, fmt.Sprintf("max_dim_%d", maxDim))
+		}
+	}
+
+	switch kindLower {
+	case "image":
+		if sofMarker == 0xC0 {
+			score += 5
+			reasons = append(reasons, "jpeg_sof0_baseline")
+		} else if sofMarker == 0xC2 {
+			score += 5
+			reasons = append(reasons, "jpeg_sof2_progressive")
+		}
+	case "video":
+		enc := strings.TrimSpace(editSW + " " + vCodec + " " + vProfile)
+		if enc != "" && reLegacyVideoEncoder2000s.MatchString(enc) {
+			score += 20
+			reasons = append(reasons, "legacy_video_encoder")
+		}
+		if !createT.IsZero() && !fsMod.IsZero() {
+			if math.Abs(fsMod.Sub(createT).Hours()) > 24*30 {
+				score += 10
+				reasons = append(reasons, "video_tag_fs_drift")
+			}
+		}
+	}
+
+	if score < era2000sScoreThreshold {
+		return EraEstimate2000s{
+			Matched: false,
+			Score:   score,
+			Reasons: reasons,
+		}
+	}
+
+	return EraEstimate2000s{
+		Matched: true,
+		Label:   "est. 2000's",
+		Score:   score,
+		Reasons: reasons,
+	}
+}
 
 // resolveToolBinary searches a tool in deterministic order:
 // 1. Candidate executable names next to the current helper binary / working directory
@@ -1149,6 +1279,9 @@ func parseJPEGFile(f *os.File, size int64, meta *nativeMeta) {
 		if marker == 0xE1 && len(segData) >= 6 && bytes.Equal(segData[:6], []byte("Exif\x00\x00")) {
 			parseTIFFBytes(segData[6:], meta)
 		} else if (marker == 0xC0 || marker == 0xC2) && len(segData) >= 5 {
+			if meta.JPEGSOFMarker == 0 {
+				meta.JPEGSOFMarker = marker
+			}
 			meta.Height = int(binary.BigEndian.Uint16(segData[1:3]))
 			meta.Width = int(binary.BigEndian.Uint16(segData[3:5]))
 		}
@@ -2880,14 +3013,11 @@ func processSingleFile(
 		if n > 0 {
 			headSlice = head[:n]
 		}
-		// Skip SHA-256 in fast mode unless explicitly requested
 		if doSha256 && !fast {
 			sha256Hex = calcFileSHA256(f)
 		}
 
 		lowerExt := strings.ToLower(strings.TrimPrefix(ext, "."))
-		// In -fast mode, extract lightweight metadata for available fields (such as HEIC/image/audio headers)
-		// and fall back gracefully when unavailable.
 		switch lowerExt {
 		case "jpg", "jpeg":
 			if !fast {
@@ -2937,7 +3067,6 @@ func processSingleFile(
 			}
 		}
 
-		// f が正常に開けた場合のみハッシュ算出を実行（各関数内で Seek(0, io.SeekStart) を実施）
 		if !fast {
 			if doHybrid {
 				if h, hErr := buildHybridHash(f, kind); hErr == nil {
@@ -3036,6 +3165,16 @@ func processSingleFile(
 		if extMod.IsZero() {
 			extMod = fbEnd
 		}
+	}
+
+	eraEst := evaluateEra2000sEstimate(kind, fileName, &meta, extCreate, fsMod)
+	eraEstPtr := &eraEst
+	if eraEst.Matched {
+		tip := "Estimated ~2000s (~2000 DCF era to ~2010)"
+		if len(eraEst.Reasons) > 0 {
+			tip = fmt.Sprintf("Estimated ~2000s (score=%d): %s", eraEst.Score, strings.Join(eraEst.Reasons, ", "))
+		}
+		addBadge(eraEst.Label, tip)
 	}
 
 	if (roleMask & RoleMaskCCTV) != 0 {
@@ -3174,6 +3313,7 @@ func processSingleFile(
 		Hybrid:        hybridVal,
 		ExtMismatch:   mismatch,
 		FeatureBadges: badges,
+		Era2000s:      eraEstPtr,
 		Audit: AuditInfo{
 			SchemaVersion: helperSchemaVersion,
 			SyncStatus:    syncStatus,
