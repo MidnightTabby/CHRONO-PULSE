@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "history_video_start_plus_duration",
+      "enabled": false,
+      "priority": 100,
+      "match": {
+        "kind": "video",
+        "contains_any_ci": [
+          "history"
+        ],
+        "regex": "",
+        "extensions": []
+      },
+      "override": {
+        "start_source": "filename",
+        "end_mode": "start_plus_duration",
+        "badge": {
+          "code": "history",
+          "tooltip": "History pattern: start from filename, end from start + duration"
+        }
+      }
+    }
+  ]
+}
+
+
+{
+  "version": 2,
+  "rules": [
+    {
+      "name": "history_video_score_tuning",
+      "enabled": true,
+      "priority": 100,
+      "match": {
+        "kind": "video",
+        "contains_any_ci": [
+          "history"
+        ],
+        "regex": "",
+        "extensions": []
+      },
+      "formula": {
+        "max_abs_delta": 30,
+        "adjustments": {
+          "start_filename_delta": 15,
+          "end_plus_dur_delta": 10,
+          "end_filename_with_dur_penalty_delta": -10
+        }
+      }
+    }
+  ]
+}

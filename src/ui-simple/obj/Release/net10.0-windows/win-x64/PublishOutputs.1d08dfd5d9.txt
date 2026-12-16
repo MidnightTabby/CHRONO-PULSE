@@ -1,0 +1,2 @@
+D:\develop\source\repos\C-PULSE\src\ui-simple\publish-single\CPulseMinimal.pdb
+D:\develop\source\repos\C-PULSE\src\ui-simple\publish-single\CPulseMinimal.exe
