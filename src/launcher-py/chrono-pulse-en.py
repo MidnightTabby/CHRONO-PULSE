@@ -1,6 +1,6 @@
 """
 Chrono-Pulse (C-PULSE) - Simple Python Launcher
-Version: 1.02.17.0
+Version: 1.02.18.0
 License: MIT License
 
 Lightweight Tkinter launcher inspired by the simple workflow:
@@ -18,7 +18,7 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "1.02.17.0"
+APP_VERSION = "1.02.18.0"
 PREFERRED_PS1_NAME = "chrono-pulse.ps1"
 DEFAULT_ICON_NAME = "cpulse.ico"
 
@@ -52,8 +52,10 @@ def find_ps1_script(base_dir: str) -> str | None:
     search_dirs = [
         base_dir,
         os.path.join(base_dir, "src"),
+        os.path.join(base_dir, "src", "orchestrator-ps"),
         os.path.dirname(base_dir),
         os.path.join(os.path.dirname(base_dir), "src"),
+        os.path.join(os.path.dirname(base_dir), "src", "orchestrator-ps"),
     ]
 
     seen: set[str] = set()
@@ -107,9 +109,16 @@ def _apply_window_icon(root: tk.Tk, filename: str = DEFAULT_ICON_NAME) -> None:
     if meipass:
         search_dirs.append(str(meipass))
     if getattr(sys, "frozen", False):
-        search_dirs.append(os.path.dirname(os.path.abspath(sys.argv[0])))
-    search_dirs.append(os.path.dirname(os.path.abspath(__file__)))
+        exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
+        search_dirs.append(exe_dir)
+        search_dirs.append(os.path.join(exe_dir, "assets"))
+        search_dirs.append(os.path.join(os.path.dirname(exe_dir), "assets"))
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    search_dirs.append(script_dir)
+    search_dirs.append(os.path.join(script_dir, "assets"))
+    search_dirs.append(os.path.join(os.path.dirname(script_dir), "assets"))
     search_dirs.append(os.path.abspath(os.getcwd()))
+    search_dirs.append(os.path.join(os.path.abspath(os.getcwd()), "assets"))
 
     seen: set[str] = set()
     for base in search_dirs:
