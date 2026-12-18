@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
@@ -23,14 +23,65 @@ param(
     [switch]$Open,
     [switch]$Preview,
     [switch]$TraceLog,
-    [switch]$ConsoleLog
+    [switch]$ConsoleLog,
+    [int]$ZipDelaySec = 15
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.02.25.0"
-$ScriptRelease = "1.02.25.0"
+$ScriptVersion = "1.02.50.0"
+$ScriptRelease = "1.02.50.0"
+
+function Get-MajorVersionNumber {
+    param([string]$VersionText)
+    if ([string]::IsNullOrWhiteSpace($VersionText)) {
+        return $null
+    }
+    # "1.02 (100004)", "version 2.02 (100004, schema=1)", "ver. 1.02" などからメジャー番号を抽出
+    if ($VersionText -match '(?i)(?:^|[^a-z0-9])(?:version|ver\.?)?\s*v?(\d+)\.\d+(?:\.\d+|-?\d+)*') {
+        return [int]$Matches[1]
+    }
+    return $null
+}
+
+function Test-HelperPs1MajorMismatch {
+    param(
+        [string]$ScriptVer,
+        [string]$HelperExePath,
+        [string]$HelperVerLabel,
+        [string]$HelperRawOutput = ""
+    )
+
+    $ps1Major = Get-MajorVersionNumber -VersionText $ScriptVer
+    if ($null -eq $ps1Major) {
+        return $false
+    }
+
+    $helperMajor = Get-MajorVersionNumber -VersionText $HelperRawOutput
+
+    if ($null -eq $helperMajor) {
+        $helperMajor = Get-MajorVersionNumber -VersionText $HelperVerLabel
+    }
+
+    if ($null -eq $helperMajor -and -not [string]::IsNullOrWhiteSpace($HelperExePath)) {
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($HelperExePath)
+            $helperMajor = Get-MajorVersionNumber -VersionText $vi.ProductVersion
+        } catch {}
+    }
+
+    if ($null -eq $helperMajor -and -not [string]::IsNullOrWhiteSpace($HelperExePath)) {
+        $fileNameOnly = [System.IO.Path]::GetFileName($HelperExePath)
+        $helperMajor = Get-MajorVersionNumber -VersionText $fileNameOnly
+    }
+
+    if ($null -eq $helperMajor) {
+        return $false
+    }
+
+    return ($ps1Major -ne $helperMajor)
+}
 
 function Get-MpMaxSafeRows {
     $totalGb = 16.0
@@ -60,7 +111,6 @@ function Get-MpMaxSafeRows {
 
 $script:MaxSafeRows = Get-MpMaxSafeRows
 $globalSw = [System.Diagnostics.Stopwatch]::StartNew()
-$script:lastStepMs = [double]0
 
 $ScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
     $PSScriptRoot
@@ -72,7 +122,6 @@ $script:LangDict = @{}
 $script:ActiveLangCode = "en"
 $script:LoadedLangFile = "built-in-en"
 
-# 35 languages priority order ("en" is first so external en.lang.json overrides built-in English)
 $script:LangPriority35 = @(
     "en", "zh_cn", "zh_tw", "hi", "es",
     "fr", "ar", "bn", "pt", "id",
@@ -121,7 +170,6 @@ function Initialize-MpLanguage {
                 return
             }
         } catch {
-            # Skip malformed JSON files and try next *.lang.json
         }
     }
 }
@@ -143,27 +191,15 @@ $script:LogBuffer = [System.Collections.Generic.List[string]]::new()
 
 function Write-MpLog {
     param(
-        [Parameter(Mandatory = $true)][string]$Stage,
-        [Parameter(Mandatory = $true)][string]$Message,
-        [ValidateSet("INFO", "DEBUG", "WARN", "ERROR")][string]$Level = "INFO"
+        [string]$Stage,
+        [string]$Message,
+        [string]$Level = "INFO"
     )
-    if ($Level -eq "DEBUG" -and (-not $TraceLog.IsPresent) -and (-not $ConsoleLog.IsPresent) -and ($VerbosePreference -eq "SilentlyContinue")) {
-        return
-    }
-    $now = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"
-    $elapsedMs = $globalSw.Elapsed.TotalMilliseconds
-    $deltaMs = $elapsedMs - $script:lastStepMs
-    $script:lastStepMs = $elapsedMs
-
-    $line = "[{0}] [{1,-5}] [+{2,9:N1}ms | Δ{3,8:N1}ms] [{4}] {5}" -f $now, $Level, $elapsedMs, $deltaMs, $Stage, $Message
+    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"
+    $line = "[$ts] [$Level] [$Stage] $Message"
     [void]$script:LogBuffer.Add($line)
-
-    if ($ConsoleLog.IsPresent) {
-        switch ($Level) {
-            "WARN"  { Write-Warning $line }
-            "ERROR" { Write-Error $line -ErrorAction Continue }
-            default { Write-Host $line }
-        }
+    if ($ConsoleLog.IsPresent -or ($TraceLog.IsPresent -and $Level -eq "DEBUG")) {
+        Write-Host $line
     }
 }
 
@@ -175,11 +211,8 @@ function Flush-MpLog {
         if (-not [string]::IsNullOrWhiteSpace($dir) -and (-not (Test-Path -LiteralPath $dir))) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-        [System.IO.File]::WriteAllLines($OutFilePath, $script:LogBuffer.ToArray(), $utf8NoBom)
-    } catch {
-        Write-Warning "Failed to write debug log to '$OutFilePath': $($_.Exception.Message)"
-    }
+        [System.IO.File]::WriteAllLines($OutFilePath, $script:LogBuffer.ToArray(), [System.Text.UTF8Encoding]::new($false))
+    } catch {}
 }
 
 function Html-Enc([string]$Val) {
@@ -215,50 +248,6 @@ function Get-NestedStr([object]$Obj, [string[]]$PathKeys) {
     return [string]$cur
 }
 
-function Test-Is2000sEraRecord {
-    param(
-        [object]$Record,
-        [string]$Kind,
-        [string]$ShootingDt,
-        [string]$CreateDt,
-        [string]$CandCreateDt
-    )
-
-    $kLower = if ([string]::IsNullOrWhiteSpace($Kind)) { "" } else { $Kind.Trim().ToLowerInvariant() }
-    if ($kLower -notin @("image", "video")) {
-        return $false
-    }
-
-    foreach ($flagProp in @("is_2000s", "era_2000s", "estimated_2000s", "detected_2000s")) {
-        $v = Get-NestedStr $Record @($flagProp)
-        if ([string]::IsNullOrWhiteSpace($v)) { $v = Get-NestedStr $Record @("media", $flagProp) }
-        if ([string]::IsNullOrWhiteSpace($v)) { $v = Get-NestedStr $Record @("dashboard", $flagProp) }
-        if ([string]::IsNullOrWhiteSpace($v)) { $v = Get-NestedStr $Record @("audit", $flagProp) }
-        if (-not [string]::IsNullOrWhiteSpace($v) -and $v.Trim().ToLowerInvariant() -in @("true", "1", "yes", "2000s", "2000's")) {
-            return $true
-        }
-    }
-
-    foreach ($eraProp in @("era", "decade", "estimated_era")) {
-        $eVal = Get-NestedStr $Record @($eraProp)
-        if ([string]::IsNullOrWhiteSpace($eVal)) { $eVal = Get-NestedStr $Record @("media", $eraProp) }
-        if ([string]::IsNullOrWhiteSpace($eVal)) { $eVal = Get-NestedStr $Record @("dashboard", $eraProp) }
-        if (-not [string]::IsNullOrWhiteSpace($eVal) -and $eVal.Trim() -match "^2000'?s$") {
-            return $true
-        }
-    }
-
-    foreach ($dtCandidate in @($ShootingDt, $CreateDt, $CandCreateDt)) {
-        if (-not [string]::IsNullOrWhiteSpace($dtCandidate) -and (-not (Test-IsNaOrUnknown $dtCandidate))) {
-            if ($dtCandidate.Trim() -match "^(200\d)\b|^(200\d)[-/]") {
-                return $true
-            }
-        }
-    }
-
-    return $false
-}
-
 $ExpectedSchemaVersion = 1
 
 function Test-HelperSchemaVersion {
@@ -281,15 +270,21 @@ function Test-HelperSchemaVersion {
 
     $actualProp = $first.audit.PSObject.Properties["schema_version"]
     if ($null -eq $actualProp -or $null -eq $actualProp.Value) {
-        Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper JSON missing audit.schema_version (expected=$ExpectedVersion, helper='$HelperVerLabel')."
+        if (Get-Command -Name "Write-MpLog" -ErrorAction SilentlyContinue) {
+            Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper JSON missing audit.schema_version (expected=$ExpectedVersion, helper='$HelperVerLabel')."
+        }
         return
     }
 
     $actualVersion = [int]$actualProp.Value
     if ($actualVersion -lt $ExpectedVersion) {
-        Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper schema_version is older than expected: actual=$actualVersion, expected=$ExpectedVersion, helper='$HelperVerLabel'. Consider rebuilding helper."
+        if (Get-Command -Name "Write-MpLog" -ErrorAction SilentlyContinue) {
+            Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper schema_version is older than expected: actual=$actualVersion, expected=$ExpectedVersion, helper='$HelperVerLabel'. Consider rebuilding helper."
+        }
     } elseif ($actualVersion -gt $ExpectedVersion) {
-        Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper schema_version is newer than expected: actual=$actualVersion, expected=$ExpectedVersion, helper='$HelperVerLabel'. Unknown fields may exist."
+        if (Get-Command -Name "Write-MpLog" -ErrorAction SilentlyContinue) {
+            Write-MpLog -Stage "SCHEMA" -Level "WARN" -Message "Helper schema_version is newer than expected: actual=$actualVersion, expected=$ExpectedVersion, helper='$HelperVerLabel'. Unknown fields may exist."
+        }
     }
 }
 
@@ -341,6 +336,111 @@ function Assert-PreviewAllowed {
     return [bool]$Preview.IsPresent
 }
 
+function Invoke-HelperWithProgress {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExePath,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+        [string]$ActivityLabel = "CHRONO-PULSE Scanning"
+    )
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $ExePath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+
+    $escapedArgs = @(
+        $Arguments | ForEach-Object {
+            $a = [string]$_
+            if ($a -match '[\s"]') {
+                '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\*)$', '$1$1') + '"'
+            } elseif ($a.Length -eq 0) {
+                '""'
+            } else {
+                $a
+            }
+        }
+    )
+    $psi.Arguments = $escapedArgs -join ' '
+
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+
+    $stderrLines = [System.Collections.Generic.List[string]]::new()
+    $stdoutTask = $null
+    $isInteractiveConsole = $true
+    try {
+        $isInteractiveConsole = (-not [Console]::IsOutputRedirected)
+    } catch {
+        $isInteractiveConsole = $false
+    }
+    $barRendered = $false
+
+    try {
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+
+        while (-not $proc.StandardError.EndOfStream) {
+            $errLine = $proc.StandardError.ReadLine()
+            if ($null -eq $errLine) { continue }
+            if ($errLine -match '^PROGRESS\s+(\d+)/(\d+)\s*$') {
+                $doneCnt = [int64]$Matches[1]
+                $totCnt  = [int64]$Matches[2]
+                $pct = if ($totCnt -gt 0) {
+                    [int][Math]::Min(100, [Math]::Max(0, [Math]::Round(($doneCnt / [double]$totCnt) * 100)))
+                } else {
+                    100
+                }
+                Write-Progress -Activity $ActivityLabel -Status "$doneCnt / $totCnt files ($pct%)" -PercentComplete $pct
+                if ($isInteractiveConsole -and -not $ConsoleLog.IsPresent) {
+                    $barWidth = 28
+                    $filled = [int][Math]::Round(($pct / 100.0) * $barWidth)
+                    if ($filled -gt $barWidth) { $filled = $barWidth }
+                    $empty = $barWidth - $filled
+                    $barStr = ("#" * $filled) + ("-" * $empty)
+                    [Console]::Write("`r[$barStr] $pct% ($doneCnt/$totCnt)   ")
+                    $barRendered = $true
+                }
+            } else {
+                [void]$stderrLines.Add($errLine)
+            }
+        }
+
+        $proc.WaitForExit()
+        $stdoutText = if ($null -ne $stdoutTask) { $stdoutTask.GetAwaiter().GetResult() } else { "" }
+        $exitCode = $proc.ExitCode
+
+        if ($barRendered) {
+            [Console]::WriteLine("")
+        }
+        Write-Progress -Activity $ActivityLabel -Completed
+
+        foreach ($sLine in $stderrLines) {
+            if (-not [string]::IsNullOrWhiteSpace($sLine)) {
+                Write-MpLog -Stage "HELPER_STDERR" -Message $sLine -Level "WARN"
+            }
+        }
+
+        return [PSCustomObject]@{
+            ExitCode   = $exitCode
+            StdoutText = $stdoutText
+            StderrList = $stderrLines.ToArray()
+        }
+    } finally {
+        if ($barRendered) {
+            try { Write-Progress -Activity $ActivityLabel -Completed } catch {}
+        }
+        if ($null -ne $proc) {
+            try { $proc.Dispose() } catch {}
+        }
+    }
+}
+
 function Resolve-HelperExecutable {
     param(
         [string]$BaseDir
@@ -382,19 +482,18 @@ function Resolve-HelperExecutable {
 }
 
 function Resolve-HelperVersionText([string]$HelperExePath) {
-    if ([string]::IsNullOrWhiteSpace($HelperExePath)) { return "ver. $ScriptRelease" }
+    if ([string]::IsNullOrWhiteSpace($HelperExePath)) { return "ver. $ScriptVersion" }
     try {
         $verInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($HelperExePath)
         if (-not [string]::IsNullOrWhiteSpace($verInfo.ProductVersion)) {
             return "ver. " + $verInfo.ProductVersion.Trim()
         }
     } catch {}
-    if ([System.IO.Path]::GetFileName($HelperExePath) -match "v?(\d+\.\d+(?:-\d+)?)") {
+    if ([System.IO.Path]::GetFileName($HelperExePath) -match "(?i)v?(\d+\.\d+(?:-\d+)?)") {
         return "ver. " + $Matches[1]
     }
-    return "ver. $ScriptRelease"
+    return "ver. $ScriptVersion"
 }
-
 function Resolve-ExternalCssText {
     param(
         [string]$ExplicitCssPath,
@@ -474,33 +573,28 @@ function Format-KindContainerCell([string]$Kind, [string]$Container) {
     return "<span class='badge badge-kind $kCls'>$(Html-Enc ($k + $c))</span>"
 }
 
-function Format-BadgesCellHtml([object[]]$Badges) {
-    if ($null -eq $Badges -or $Badges.Count -eq 0) { return "" }
+function Format-BadgesCellHtml([object[]]$Badges, [int]$DupCount = 0) {
     $sbB = [System.Text.StringBuilder]::new()
-    foreach ($b in $Badges) {
-        if ($null -eq $b) { continue }
-        $code = [string]$b.Code
-        if ([string]::IsNullOrWhiteSpace($code)) { continue }
-        $up = $code.Trim().ToUpperInvariant()
-        if ($up -in @("CS", "CP")) { continue }
 
-        $tip = [string]$b.Tooltip
-        $extraCls = if ($up -in @("2000'S", "2000S")) {
-            if ([string]::IsNullOrWhiteSpace($tip)) { $tip = "est. 2000's" }
-            " badge-2000s"
-        } elseif ($up -eq "MISSMATCH" -or $up -eq "MISMATCH") {
-            " badge-mismatch"
-        } elseif ($up -eq "GPS") {
-            " badge-gps"
-        } else {
-            ""
+    if ($null -ne $Badges -and $Badges.Count -gt 0) {
+        foreach ($b in $Badges) {
+            if ($null -eq $b) { continue }
+            $code = [string]$b.Code
+            if ([string]::IsNullOrWhiteSpace($code)) { continue }
+            $tip = [string]$b.Tooltip
+            $up = $code.ToUpperInvariant()
+            $extraCls = if ($up -eq "MISSMATCH" -or $up -eq "MISMATCH") { " badge-mismatch" } elseif ($up -eq "GPS") { " badge-gps" } else { "" }
+            [void]$sbB.Append("<span class='badge$extraCls' title='$(Html-Enc $tip)'>$(Html-Enc $code)</span>")
         }
-        if ([string]::IsNullOrWhiteSpace($tip)) { $tip = $code }
-        [void]$sbB.Append("<span class='badge$extraCls' title='$(Html-Enc $tip)'>$(Html-Enc $code)</span>")
     }
+
+    if ($DupCount -ge 2) {
+        $dupTip = "Duplicate content hash (total $DupCount files)"
+        [void]$sbB.Append("<span class='dup-inline'><span class='badge badge-dup' title='$(Html-Enc $dupTip)'>dup</span><span class='dup-x'>x$DupCount</span></span>")
+    }
+
     return $sbB.ToString()
 }
-
 function Format-VideoCodecCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val)) { return "<span class='na-val'>n/a</span>" }
     return "<span class='badge badge-codec'>$(Html-Enc $Val.Trim())</span>"
@@ -580,6 +674,48 @@ function Format-CameraCell([string]$Val) {
     return "<span class='badge badge-cam'>$(Html-Enc $Val.Trim())</span>"
 }
 
+function Get-EffectiveRecordHash([object]$Record) {
+    if ($null -eq $Record) { return "" }
+    $h = ""
+    if ($Record.PSObject.Properties["sha256"] -and $null -ne $Record.sha256) {
+        $h = ([string]$Record.sha256).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($h) -and $Record.PSObject.Properties["xxhash"] -and $null -ne $Record.xxhash) {
+        $h = ([string]$Record.xxhash).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($h)) {
+        $h = Get-NestedStr $Record @("hybrid_hash", "sha256")
+    }
+    if ([string]::IsNullOrWhiteSpace($h)) {
+        $h = Get-NestedStr $Record @("hybrid_hash", "xxhash")
+    }
+    if ($null -eq $h) { return "" }
+    return $h.Trim().ToLowerInvariant()
+}
+
+function Apply-DuplicateCounts {
+    param([object[]]$Items)
+    if ($null -eq $Items -or $Items.Count -eq 0) { return }
+
+    $counts = @{}
+    foreach ($it in $Items) {
+        if ($null -eq $it) { continue }
+        $h = ([string]$it.sha256).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($h) -or (Test-IsNaOrUnknown $h)) { continue }
+        if ($counts.ContainsKey($h)) {
+            $counts[$h] = [int]$counts[$h] + 1
+        } else {
+            $counts[$h] = 1
+        }
+    }
+
+    foreach ($it in $Items) {
+        if ($null -eq $it) { continue }
+        $h = ([string]$it.sha256).Trim().ToLowerInvariant()
+        $c = if (-not [string]::IsNullOrWhiteSpace($h) -and $counts.ContainsKey($h)) { [int]$counts[$h] } else { 1 }
+        $it | Add-Member -NotePropertyName "dup_count" -NotePropertyValue $c -Force
+    }
+}
 function Format-EncoderToolCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val)) { return "<span class='na-val'>n/a</span>" }
     return "<span class='cam-detail'>$(Html-Enc $Val.Trim())</span>"
@@ -592,9 +728,10 @@ function Convert-RawStructBatch {
 
     foreach ($r in $BatchRecords) {
         if ($null -eq $r) { continue }
+        $scanSeq = if ($r.PSObject.Properties["scan_seq"] -and $null -ne $r.scan_seq) { [int]$r.scan_seq } else { 0 }
         $fn = [string]$r.file_name
         $full = if (-not [string]::IsNullOrWhiteSpace([string]$r.full_name)) { [string]$r.full_name } elseif (-not [string]::IsNullOrWhiteSpace([string]$r.path)) { [string]$r.path } else { $fn }
-        $sha = if ($r.PSObject.Properties["sha256"] -and $null -ne $r.sha256) { [string]$r.sha256 } else { "" }
+        $sha = Get-EffectiveRecordHash $r
 
         $syncSt = Get-NestedStr $r @("sync_status")
         if ([string]::IsNullOrWhiteSpace($syncSt)) { $syncSt = Get-NestedStr $r @("audit", "sync_status") }
@@ -675,63 +812,44 @@ function Convert-RawStructBatch {
         $camModel    = Get-OptProp $dash "camera_model"
         $editSw      = Get-OptProp $dash "editing_software"
         if ([string]::IsNullOrWhiteSpace($editSw)) { $editSw = Get-OptProp $dash "edit_software" }
-        $hasGps      = if ($r.PSObject.Properties["has_gps"] -and $null -ne $r.has_gps) { [bool]$r.has_gps } else { $false }
+
+        $hasGps = $false
+        if ($r.PSObject.Properties["has_gps"] -and $null -ne $r.has_gps) {
+            $hasGps = [bool]$r.has_gps
+        } elseif ($null -ne $med -and $med.PSObject.Properties["has_gps"] -and $null -ne $med.has_gps) {
+            $hasGps = [bool]$med.has_gps
+        } elseif ($null -ne $dash -and $dash.PSObject.Properties["has_gps"] -and $null -ne $dash.has_gps) {
+            $hasGps = [bool]$dash.has_gps
+        }
 
         $bList = [System.Collections.Generic.List[object]]::new()
-        $seenBadge = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
+        $rawBadges = @()
         if ($r.PSObject.Properties["feature_badges"] -and $null -ne $r.feature_badges) {
-                    foreach ($fb in @($r.feature_badges)) {
-                        if ($null -eq $fb) { continue }
-                        $rawCode = [string]$fb.code
-                        if ([string]::IsNullOrWhiteSpace($rawCode)) { continue }
-                        $trimmed = $rawCode.Trim()
-                        $is2000s = ($trimmed.ToUpperInvariant() -in @("2000S", "2000'S", "EST. 2000S", "EST. 2000'S", "EST 2000S", "EST 2000'S"))
-                        $normCode = if ($is2000s) { "2000's" } else { $trimmed }
+            $rawBadges = @($r.feature_badges)
+        } elseif ($null -ne $med -and $med.PSObject.Properties["feature_badges"] -and $null -ne $med.feature_badges) {
+            $rawBadges = @($med.feature_badges)
+        } elseif ($null -ne $dash -and $dash.PSObject.Properties["feature_badges"] -and $null -ne $dash.feature_badges) {
+            $rawBadges = @($dash.feature_badges)
+        }
 
-                        $fbTip = [string]$fb.tooltip
-                        $tip = if (-not [string]::IsNullOrWhiteSpace($fbTip) -and ($fbTip.Trim().ToUpperInvariant() -notin @("2000S", "2000'S", "EST. 2000S", "EST. 2000'S", "EST 2000S", "EST 2000'S"))) {
-                            $fbTip.Trim()
-                        } elseif ($is2000s) {
-                            "est. 2000's"
-                        } else {
-                            $normCode
-                        }
-
-                        $dedupKey = if ($is2000s) { "ERA_2000S" } else { $normCode.ToUpperInvariant() }
-                        if ($seenBadge.Add($dedupKey)) {
-                            [void]$bList.Add([PSCustomObject]@{
-                                Code    = $normCode
-                                Tooltip = $tip
-                            })
-                        }
-                    }
-                }
-
-                if (Test-Is2000sEraRecord -Record $r -Kind $kind -ShootingDt $tShoot -CreateDt $tCreate -CandCreateDt $pCreate) {
-                    if ($seenBadge.Add("ERA_2000S")) {
-                        [void]$bList.Add([PSCustomObject]@{
-                            Code    = "2000's"
-                            Tooltip = "est. 2000's"
-                        })
-                    }
-                }
-
-                if (Test-Is2000sEraRecord -Record $r -Kind $kind -ShootingDt $tShoot -CreateDt $tCreate -CandCreateDt $pCreate) {
-                    if ($seenBadge.Add("ERA_2000S")) {
-                        [void]$bList.Add([PSCustomObject]@{
-                            Code    = "2000's"
-                            Tooltip = "est. 2000's"
-                        })
-                    }
-                }
+        foreach ($fb in $rawBadges) {
+            if ($null -eq $fb) { continue }
+            [void]$bList.Add([PSCustomObject]@{
+                Code    = [string]$fb.code
+                Tooltip = [string]$fb.tooltip
+            })
+        }
         if ($hasGps) {
-            if ($seenBadge.Add("GPS")) {
+            $alreadyGps = $false
+            foreach ($eb in $bList) {
+                if (([string]$eb.Code).ToUpperInvariant() -eq "GPS") { $alreadyGps = $true; break }
+            }
+            if (-not $alreadyGps) {
                 [void]$bList.Add([PSCustomObject]@{ Code = "GPS"; Tooltip = "GPS location tag present" })
             }
         }
-
         [void]$list.Add([PSCustomObject]@{
+            scan_seq                 = $scanSeq
             file_name                = $fn
             full_name                = $full
             sha256                   = $sha
@@ -775,12 +893,12 @@ function Convert-RawStructBatch {
             edit_software            = $editSw
             has_gps                  = $hasGps
             badges                   = $bList.ToArray()
+            dup_count                = 1
         })
     }
 
     return $list.ToArray()
 }
-
 function Get-GoogleSheetConfig {
     param([string]$BaseDir)
     $cfgPath = Join-Path $BaseDir "mediapulse_gsheet.json"
@@ -807,7 +925,6 @@ function Get-GoogleSheetConfig {
             ChunkSize     = $chunk
         }
     } catch {
-        Write-Warning "Failed to read Google Sheet config '$cfgPath': $($_.Exception.Message)"
         return $defaultCfg
     }
 }
@@ -823,7 +940,7 @@ function Start-LocalBridgeJob {
         param($RootDir, $ListenPort, $AuthToken, $AllowPreview)
         Add-Type -AssemblyName System.Net.HttpListener -ErrorAction SilentlyContinue
         $listener = [System.Net.HttpListener]::new()
-        $prefix = "http://127.0.0.1:$ListenPort/"
+        $prefix = "http://127.0.0.1:" + $ListenPort
         $listener.Prefixes.Add($prefix)
 
         function Get-MimeTypeLocal([string]$FilePath) {
@@ -979,15 +1096,14 @@ function Wait-ForBridgeStopEnter {
             Start-Sleep -Milliseconds 120
         }
     } catch {
-        try {
-            [void][System.Console]::ReadLine()
-        } catch {}
-    }
-}
-
+      # 【前の目印】Wait-ForBridgeStopEnter 関数の終わり
+              try {
+                  [void][System.Console]::ReadLine()
+              } catch {}
+          }
+      }
 $prevConsoleOutEnc = $null
 $resolvedLogPath = ""
-$bridgeJob = $null
 
 try {
     $resolvedLogPath = if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
@@ -1037,11 +1153,14 @@ try {
 
     Write-MpLog -Stage "HELPER_EXEC" -Message "Invoking helper: '$helperExe' $($goArgs -join ' ')" -Level "DEBUG"
 
+
     $prevConsoleOutEnc = [Console]::OutputEncoding
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $helperSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $rawJsonLines = & $helperExe @goArgs
-    $goExit = $LASTEXITCODE
+
+    $execRes = Invoke-HelperWithProgress -ExePath $helperExe -Arguments $goArgs -ActivityLabel "CHRONO-PULSE $helperVerText"
+    $goExit = [int]$execRes.ExitCode
+    $rawJsonLines = if ([string]::IsNullOrEmpty($execRes.StdoutText)) { @() } else { ($execRes.StdoutText -split "`r?`n") }
     $helperSw.Stop()
 
     Write-MpLog -Stage "HELPER_DONE" -Message "Helper finished in $($helperSw.Elapsed.TotalMilliseconds.ToString('0.0')) ms (exit=$goExit)" -Level "DEBUG"
@@ -1050,16 +1169,54 @@ try {
         throw "Helper exited with code $goExit"
     }
 
-    $joined = if ($null -eq $rawJsonLines) { "" } else { ($rawJsonLines -join "`n").Trim() }
+    # -version から実際のヘルパーバージョン文字列を取得
+    $helperVersionHeader = ""
+    try {
+        $verOut = & $helperExe -version 2>$null
+        if ($LASTEXITCODE -eq 0 -and $null -ne $verOut) {
+            $helperVersionHeader = (@($verOut) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -First 1)
+            $helperVersionHeader = ([string]$helperVersionHeader).Trim()
+        }
+    } catch {}
+
+    if (-not [string]::IsNullOrWhiteSpace($helperVersionHeader)) {
+        if ($helperVersionHeader -match '(?i)\bversion\s+v?(\d+\.\d+(?:\.\d+)?)\s*(\([^)]+\))?') {
+            $verNum = $Matches[1]
+            $verMeta = if ($Matches[2]) { " " + $Matches[2].Trim() } else { "" }
+            $helperVerText = "ver. $verNum$verMeta"
+        }
+        Write-MpLog -Stage "HELPER_VER" -Message "Detected helper -version output: '$helperVersionHeader' -> '$helperVerText'" -Level "DEBUG"
+    }
+
+    $majorMismatch = $false
+    if (Get-Command -Name "Test-HelperPs1MajorMismatch" -ErrorAction SilentlyContinue) {
+        $majorMismatch = Test-HelperPs1MajorMismatch `
+            -ScriptVer "$ScriptVersion ($ScriptRelease)" `
+            -HelperExePath $helperExe `
+            -HelperVerLabel $helperVerText `
+            -HelperRawOutput ([string]$helperVersionHeader)
+    }
+
+    $mismatchMsg = ""
+    if ($majorMismatch) {
+        $mismatchMsg = T "Another version of the helper was detected; some data may be dropped."
+        Write-MpLog -Stage "VERSION" -Level "WARN" -Message "$mismatchMsg (ps1='$ScriptVersion ($ScriptRelease)', helper='$helperVerText', raw='$([string]$helperVersionHeader)')"
+    }
+
+    # JSON パース対象から万が一のバージョン行を除外して結合
+    $jsonOnlyLines = @($rawJsonLines | Where-Object { $_ -notmatch '(?i)^\s*(?:chrono[_-]pulse-helper\s+)?version\s+v?\d+\.\d+' })
+    $joined = if ($null -eq $jsonOnlyLines) { "" } else { ($jsonOnlyLines -join "`n").Trim() }
+
     $rawRecords = @()
     if (-not [string]::IsNullOrWhiteSpace($joined)) {
         $parsed = $joined | ConvertFrom-Json
         $rawRecords = @($parsed)
     }
-    Write-MpLog -Stage "JSON_PARSE" -Message "Parsed $($joined.Length) chars into $($rawRecords.Count) raw records" -Level "DEBUG"
-    Test-HelperSchemaVersion -Items $rawRecords -ExpectedVersion $ExpectedSchemaVersion -HelperVerLabel $helperVerText
 
-    $normalized = [System.Collections.Generic.List[object]]::new($rawRecords.Count)
+      Write-MpLog -Stage "JSON_PARSE" -Message "Parsed $($joined.Length) chars into $($rawRecords.Count) raw records" -Level "DEBUG"
+      Test-HelperSchemaVersion -Items $rawRecords -ExpectedVersion $ExpectedSchemaVersion -HelperVerLabel $helperVerText
+
+      $normalized = [System.Collections.Generic.List[object]]::new($rawRecords.Count)
     for ($offset = 0; $offset -lt $rawRecords.Count; $offset += $BatchSize) {
         $end = [Math]::Min($offset + $BatchSize - 1, $rawRecords.Count - 1)
         $chunk = $rawRecords[$offset..$end]
@@ -1071,6 +1228,7 @@ try {
     Write-Progress -Activity "CHRONO-PULSE $helperVerText" -Completed
 
     $items = $normalized.ToArray()
+    Apply-DuplicateCounts -Items $items
     $total = $items.Count
 
     foreach ($dbgIt in $items) {
@@ -1078,7 +1236,7 @@ try {
     }
 
     $locked = 0; $partial = 0; $drift = 0
-    $badgeItems = 0; $gpsItems = 0; $mismatchItems = 0; $audioItems = 0; $sha256Items = 0; $era2000sItems = 0
+    $badgeItems = 0; $gpsItems = 0; $mismatchItems = 0; $audioItems = 0; $sha256Items = 0
     $mpBadgeCount = 0; $etBadgeCount = 0; $fpBadgeCount = 0; $fmBadgeCount = 0; $itBadgeCount = 0
     $typeFmtCounts = @{}
     $kindCounts = @{}
@@ -1092,7 +1250,12 @@ try {
         } else {
             $tfKind
         }
-        if ($typeFmtCounts.ContainsKey($tfLabel)) { $typeFmtCounts[$tfLabel] = [int]$typeFmtCounts[$tfLabel] + 1 } else { $typeFmtCounts[$tfLabel] = 1 }
+        if ($typeFmtCounts.ContainsKey($tfLabel)) {
+            $typeFmtCounts[$tfLabel] = [int]$typeFmtCounts[$tfLabel] + 1
+        } else {
+            $typeFmtCounts[$tfLabel] = 1
+        }
+
         if ($kindCounts.ContainsKey($tfKind))    { $kindCounts[$tfKind]    = [int]$kindCounts[$tfKind]    + 1 } else { $kindCounts[$tfKind]    = 1 }
 
         $dtRef = if (-not [string]::IsNullOrWhiteSpace($it.prime_candidate_created) -and (-not (Test-IsNaOrUnknown $it.prime_candidate_created))) {
@@ -1101,7 +1264,11 @@ try {
             $it.fs_modified_dt.Trim()
         } else { "" }
         $yrKey = if ($dtRef -match "^(\d{4})") { $Matches[1] } else { "n/a" }
-        if ($yearCounts.ContainsKey($yrKey)) { $yearCounts[$yrKey] = [int]$yearCounts[$yrKey] + 1 } else { $yearCounts[$yrKey] = 1 }
+        if ($yearCounts.ContainsKey($yrKey)) {
+            $yearCounts[$yrKey] = [int]$yearCounts[$yrKey] + 1
+        } else {
+            $yearCounts[$yrKey] = 1
+        }
 
         switch ($it.sync_status) {
             "LOCKED"  { $locked++ }
@@ -1110,10 +1277,9 @@ try {
         }
         $hasMm = $false
         $hasAudioB = $false
-        $has2000sB = $false
         foreach ($b in @($it.badges)) {
             if ($null -eq $b) { continue }
-            $bUp = ([string]$b.Code).Trim().ToUpperInvariant()
+            $bUp = ([string]$b.Code).ToUpperInvariant()
             if ($bUp -eq "MISSMATCH" -or $bUp -eq "MISMATCH") { $hasMm = $true }
             if ($bUp -eq "MP" -or $bUp -eq "MEDIAPULSE") { $mpBadgeCount++ }
             if ($bUp -eq "EXIFTOOL") { $etBadgeCount++ }
@@ -1122,14 +1288,13 @@ try {
             if ($bUp -eq "ITEXTSHARP") { $itBadgeCount++ }
             if ($bUp -eq "AUDIO") { $hasAudioB = $true }
             if ($bUp -eq "SHA256") { $sha256Items++ }
-            if ($bUp -in @("2000'S", "2000S")) { $has2000sB = $true }
         }
         if ($it.has_gps) { $gpsItems++ }
         if ($hasMm) { $mismatchItems++ }
         if ($hasAudioB -or $tfKind -eq "audio") { $audioItems++ }
-        if ($has2000sB) { $era2000sItems++ }
         if (@($it.badges).Count -gt 0) { $badgeItems++ }
-    }
+
+        }
 
     if (-not (Test-Path -LiteralPath $OutPath)) {
         New-Item -ItemType Directory -Path $OutPath -Force | Out-Null
@@ -1147,6 +1312,64 @@ try {
 
     $rawHelperJsonContent = if ([string]::IsNullOrWhiteSpace($joined)) { "[]" } else { $joined }
     [System.IO.File]::WriteAllText($jsonPath, $rawHelperJsonContent, $utf8NoBom)
+
+    $zipJob = $null
+    if ($ZipDelaySec -gt 0) {
+        $zipPath = Join-Path $OutPath "${prefix}_BUNDLE.zip"
+        $zipTargets = @($jsonPath, $tsvPath)
+        $delaySecSafe = [Math]::Max(0, $ZipDelaySec)
+
+        $zipJob = Start-Job -ArgumentList $zipPath, $zipTargets, $delaySecSafe -ScriptBlock {
+            param($TargetZip, $FilesToPack, $DelaySeconds)
+            if ($DelaySeconds -gt 0) {
+                Start-Sleep -Seconds $DelaySeconds
+            }
+
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+            $validFiles = @(
+                $FilesToPack | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf)
+                }
+            )
+            if ($validFiles.Count -eq 0) { return }
+
+            $tmpZip = "$TargetZip.tmp.$([guid]::NewGuid().ToString('N'))"
+            try {
+                $fs = [System.IO.FileStream]::new($tmpZip, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try {
+                    $zip = [System.IO.Compression.ZipArchive]::new($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+                    try {
+                        foreach ($f in $validFiles) {
+                            $name = [System.IO.Path]::GetFileName($f)
+                            $ent = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
+                            $srcFs = [System.IO.FileStream]::new($f, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                            try {
+                                $dstStream = $ent.Open()
+                                try {
+                                    $srcFs.CopyTo($dstStream)
+                                } finally {
+                                    $dstStream.Dispose()
+                                }
+                            } finally {
+                                $srcFs.Dispose()
+                            }
+                        }
+                    } finally {
+                        $zip.Dispose()
+                    }
+                } finally {
+                    $fs.Dispose()
+                }
+                Move-Item -LiteralPath $tmpZip -Destination $TargetZip -Force
+            } finally {
+                if (Test-Path -LiteralPath $tmpZip) {
+                    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
 
     $showAudioCheckCols = $AudioCheck.IsPresent
 
@@ -1252,7 +1475,7 @@ try {
         $cRaw = if ([string]::IsNullOrWhiteSpace($it.container)) { "" } else { $it.container.Trim().ToLowerInvariant() }
         $typeFmtTxt = if (-not [string]::IsNullOrWhiteSpace($cRaw) -and $cRaw -notin @("n/a", "unknown", "-")) { "$k/$cRaw" } else { $k }
 
-        $bParts = [System.Collections.Generic.List[string]]::new()
+$bParts = [System.Collections.Generic.List[string]]::new()
         foreach ($b in @($it.badges)) {
             if ($null -eq $b) { continue }
             $bCode = ([string]$b.Code).Trim()
@@ -1265,6 +1488,10 @@ try {
             } else {
                 $bParts.Add($bCode)
             }
+        }
+        $dupCntTsv = if ($it.PSObject.Properties["dup_count"]) { [int]$it.dup_count } else { 1 }
+        if ($dupCntTsv -ge 2) {
+            $bParts.Add("dup (x$dupCntTsv)")
         }
         $durTxt = if (-not $canShowDuration) { "" } else { $it.duration }
 
@@ -1299,14 +1526,15 @@ try {
     }
     $fullTsvContent = ($tsvOut.ToArray() -join "`r`n")
     [System.IO.File]::WriteAllText($tsvPath, $fullTsvContent, $utf8NoBom)
-    Write-MpLog -Stage "WRITE_TSV" -Message "Wrote TSV '$tsvPath' ($total rows)" -Level "DEBUG"
 
+    Write-MpLog -Stage "WRITE_TSV" -Message "Wrote TSV '$tsvPath' ($total rows)" -Level "DEBUG"
     $gsheetCfg = Get-GoogleSheetConfig -BaseDir $ScriptDir
     $gsheetNotConfiguredMsg = T "Please configure mediapulse_gsheet.json with a valid webAppUrl to enable GoogleSheet export."
     $gsheetBtnCls = if ($gsheetCfg.Enabled) { "export-link" } else { "export-link is-disabled" }
     $gsheetBtnTip = if ($gsheetCfg.Enabled) { T "Send filtered rows to Google Sheet" } else { $gsheetNotConfiguredMsg }
-
     $elapsedSecDisplay = [Math]::Round($globalSw.Elapsed.TotalSeconds, 2)
+
+
     $perFileSec = if ($total -gt 0) { $globalSw.Elapsed.TotalSeconds / [double]$total } else { 0.0 }
     $perFileSecDisplay = $perFileSec.ToString("0.000", [System.Globalization.CultureInfo]::InvariantCulture)
     $initDisp = [Math]::Min(100, $total)
@@ -1380,7 +1608,13 @@ try {
     $fastLitClass   = if ($Fast.IsPresent)       { " is-lit" } else { " is-unlit" }
     $audioLitClass  = if ($AudioCheck.IsPresent) { " is-lit" } else { " is-unlit" }
     $sha256LitClass = if ($Sha256.IsPresent)     { " is-lit" } else { " is-unlit" }
-    $mpVerShort     = if ($helperVerText -match "^(?i)ver\.?\s*(.+)$") { "CP " + $Matches[1].Trim() } else { "CP $ScriptRelease" }
+    $mpVerShort = if ($helperVerText -match "(?i)(\d+\.\d+(?:\.\d+)?)\s*\(([^)]+)\)") {
+        "CP $($Matches[1]) ($($Matches[2]))"
+    } elseif ($helperVerText -match "(?i)ver\.?\s*(.+)$") {
+        "CP $($Matches[1].Trim()) ($ScriptRelease)"
+    } else {
+        "CP $ScriptVersion ($ScriptRelease)"
+    }
 
     $mpStatusPill = New-StatusHelperPill "chrono-pulse" "meta-badge-mp"        $total        $mpInfo
     $fpStatusPill = New-StatusHelperPill "ffProbe"      "meta-badge-recursive" $fpBadgeCount $fpInfo
@@ -1508,12 +1742,7 @@ try {
     $jsFullTsvB64       = [Convert]::ToBase64String($utf8NoBom.GetBytes($fullTsvContent))
     $docTitleStamp      = Get-Date -Format "yyyy-MM-dd_HHmmss"
 
-    $audioGroupColspan   = if ($showAudioCheckCols) { 7 } else { 3 }
-    $videoColCount       = 6
-    $audioBaseColCount   = 3
-    $audioExtraColCount  = if ($showAudioCheckCols) { 4 } else { 0 }
-    $streamColCount      = 4
-    $sourceToolColCount  = 2
+    $audioGroupColspan = if ($showAudioCheckCols) { 7 } else { 3 }
 
     $bridgePort = 0
     $bridgeToken = ""
@@ -1538,20 +1767,22 @@ try {
         ""
     }
 
-    $era2000sBadgeCss = @"
-  .badge-2000s {
-    background: rgba(120, 83, 42, 0.18);
-    color: #5c3d1e;
-    border: 1px solid rgba(139, 98, 52, 0.45);
-    font-family: Georgia, "Times New Roman", serif;
-    letter-spacing: 0.03em;
-  }
-  [data-theme="dark"] .badge-2000s {
-    background: rgba(168, 128, 78, 0.22);
-    color: #e6d3b3;
-    border: 1px solid rgba(196, 154, 102, 0.42);
-  }
-"@
+    $jsHelperMismatchBool = if ($majorMismatch) { "true" } else { "false" }
+    $jsHelperMismatchMsg = if ($majorMismatch -and -not [string]::IsNullOrWhiteSpace($mismatchMsg)) {
+        $mismatchMsg | ConvertTo-Json -Compress
+    } else {
+        $mismatchMsg | ConvertTo-Json -Compress
+    }
+    $jsGsEnabled          = if ($gsheetCfg.Enabled) { "true" } else { "false" }
+    $jsGsWebAppUrl        = $gsheetCfg.WebAppUrl | ConvertTo-Json -Compress
+    $jsGsSpreadsheetId    = $gsheetCfg.SpreadsheetId | ConvertTo-Json -Compress
+    $jsGsChunkSize        = [int]$gsheetCfg.ChunkSize
+    $jsTopHeaderRow       = ($topGroupRow.ToArray() -join "`t") | ConvertTo-Json -Compress
+    $jsSubHeaderRow       = ($subColRow.ToArray() -join "`t") | ConvertTo-Json -Compress
+    $jsMaxSafeRows        = [int]$script:MaxSafeRows
+    $jsHoverDelayMs       = [int]$HoverDelayMs
+    $jsBridgePort         = [int]$bridgePort
+    $jsBridgeTokenLiteral = $bridgeToken | ConvertTo-Json -Compress
 
     $sb = [System.Text.StringBuilder]::new([Math]::Max(65536, $total * 2400))
     [void]$sb.AppendLine(@"
@@ -1559,10 +1790,9 @@ try {
 <html lang="$(Html-Enc $script:ActiveLangCode)" data-theme-pref="$(Html-Enc $Theme)" data-view-mode="$(Html-Enc $initModeLower)" data-chart-mode="relics">
 <head>
 <meta charset="UTF-8">
-<title>CHRONO-PULSE_${docTitleStamp}_Ver$(Html-Enc $ScriptRelease).html</title>
+<title>CHRONO-PULSE_${docTitleStamp}_Ver$(Html-Enc "$ScriptVersion ($ScriptRelease)").html</title>
 <style>
 $externalCssText
-$era2000sBadgeCss
 </style>
 </head>
 <body>
@@ -1664,7 +1894,6 @@ $kindOptionsHtml    </select>
       <option value="missmatch">MISMATCH ($mismatchItems)</option>
       <option value="gps">GPS ($gpsItems)</option>
       <option value="audio">AUDIO ($audioItems)</option>
-      <option value="2000's">2000's ($era2000sItems)</option>
     </select>
     <span class="select-count-pill" id="flagSelectCount">$total</span>
   </div>
@@ -1684,9 +1913,9 @@ $kindOptionsHtml    </select>
 
 <div class="table-toolbar" id="rowLimitBar">
   <span>$(Html-Enc (T "Rows")):</span>
-  <button type="button" class="row-limit-btn active" data-row-limit="15">15</button>
+  <button type="button" class="row-limit-btn" data-row-limit="15">15</button>
   <button type="button" class="row-limit-btn" data-row-limit="50">50</button>
-  <button type="button" class="row-limit-btn" data-row-limit="100">100</button>
+  <button type="button" class="row-limit-btn active" data-row-limit="100">100</button>
 </div>
 
 <div class="wrap" id="tblWrap">
@@ -1700,10 +1929,10 @@ $kindOptionsHtml    </select>
       <th class="grp-accent-yellow" colspan="2">$(Html-Enc $grpNameParsed)</th>
       <th class="grp-accent-green" colspan="2">$(Html-Enc $grpFileSystem)</th>
       <th class="grp-accent-blue dash-only" colspan="4">$(Html-Enc $grpGeneral)</th>
-      <th class="grp-accent-indigo dash-only" colspan="$videoColCount">$(Html-Enc $grpVideo)</th>
+      <th class="grp-accent-indigo dash-only" colspan="6">$(Html-Enc $grpVideo)</th>
       <th class="grp-accent-violet dash-only" colspan="$audioGroupColspan">$(Html-Enc $grpAudio)</th>
-      <th class="grp-accent-red dash-only" colspan="$streamColCount">$(Html-Enc $grpStreamCompat)</th>
-      <th class="grp-accent-orange dash-only" colspan="$sourceToolColCount">$(Html-Enc $grpSourceTool)</th>
+      <th class="grp-accent-red dash-only" colspan="4">$(Html-Enc $grpStreamCompat)</th>
+      <th class="grp-accent-orange dash-only" colspan="2">$(Html-Enc $grpSourceTool)</th>
     </tr>
     <tr class="hdr-sub">
       <th class="sticky-col c-fn">$(Html-Enc $colFileName)</th>
@@ -1813,8 +2042,9 @@ $kindOptionsHtml    </select>
 
         $durCellHtml = if (-not $canShowDuration) { "" } elseif ([string]::IsNullOrWhiteSpace($dur) -or (Test-IsNaOrUnknown $dur) -or $dur.Trim() -eq "-") { "<span class='na-val'>n/a</span>" } else { Html-Enc $dur.Trim() }
 
+        $dupCntHtml = if ($it.PSObject.Properties["dup_count"]) { [int]$it.dup_count } else { 1 }
         [void]$sb.Append("<td class='dash-only'>").Append((Format-KindContainerCell $it.kind $it.container)).AppendLine("</td>")
-        [void]$sb.Append("<td class='dash-only'>").Append((Format-BadgesCellHtml $badgesArr)).AppendLine("</td>")
+        [void]$sb.Append("<td class='dash-only'>").Append((Format-BadgesCellHtml $badgesArr $dupCntHtml)).AppendLine("</td>")
         [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.size_label)).AppendLine("</td>")
         [void]$sb.Append("<td class='dash-only'>").Append($durCellHtml).AppendLine("</td>")
 
@@ -1868,19 +2098,7 @@ $kindOptionsHtml    </select>
         [void]$sb.AppendLine("</tr>")
     }
 
-    $jsGsEnabled = if ($gsheetCfg.Enabled) { "true" } else { "false" }
-    $jsGsWebAppUrl = $gsheetCfg.WebAppUrl | ConvertTo-Json -Compress
-    $jsGsSpreadsheetId = $gsheetCfg.SpreadsheetId | ConvertTo-Json -Compress
-    $jsGsChunkSize = [int]$gsheetCfg.ChunkSize
-    $jsTopHeaderRow = ($topGroupRow.ToArray() -join "`t") | ConvertTo-Json -Compress
-    $jsSubHeaderRow = ($subColRow.ToArray() -join "`t") | ConvertTo-Json -Compress
-    $jsMaxSafeRows = [int]$script:MaxSafeRows
-    $jsHoverDelayMs = [int]$HoverDelayMs
-    $jsBridgePort = [int]$bridgePort
-
-    $jsBridgeTokenLiteral = $bridgeToken | ConvertTo-Json -Compress
-
-[void]$sb.AppendLine(@"
+    [void]$sb.AppendLine(@"
         </tbody>
       </table>
     </div>
@@ -1902,7 +2120,7 @@ $kindOptionsHtml    </select>
   <span class="detail-pin-tag" id="detailPinTag" style="display:none;">$(Html-Enc (T "PINNED"))</span>
 "@)
 
-if ($Preview.IsPresent) {
+    if ($Preview.IsPresent) {
         [void]$sb.AppendLine(@"
   <div class="live-preview-box" id="livePreviewBox">
     <div class="live-preview-head">
@@ -1917,7 +2135,7 @@ $previewStageHtml
     }
 
 [void]$sb.AppendLine(@"
-  <div class="demo-tab-bar" role="tablist" aria-label="Inspector tab">
+<div class="demo-tab-bar" role="tablist" aria-label="Inspector tab">
     <button type="button" class="demo-tab-btn active" id="tabTimeOrderBtn" role="tab" aria-selected="true" data-insp-tab="timeline">$(Html-Enc $lblTabTimeline)</button>
     <button type="button" class="demo-tab-btn" id="tabSummaryBtn" role="tab" aria-selected="false" data-insp-tab="summary">$(Html-Enc $lblTabSummary)</button>
   </div>
@@ -1941,9 +2159,7 @@ $previewStageHtml
     </div>
     <div id="relTimelineLanes"></div>
   </div>
-"@)
 
-[void]$sb.AppendLine(@"
   <div id="inspTabSummary" style="display:none;">
     <div class="demo-chip-row" id="demoSummaryChips"></div>
     <div class="detail-list" id="detailGrid"></div>
@@ -1961,6 +2177,8 @@ $previewStageHtml
   var RAW_HELPER_JSON_B64 = "$jsRawHelperJsonB64";
   var FULL_TSV_B64 = "$jsFullTsvB64";
   var I18N = $jsI18nMap;
+  var HELPER_PS1_MAJOR_MISMATCH = $jsHelperMismatchBool;
+  var HELPER_MISMATCH_MSG = $jsHelperMismatchMsg;
   var GSHEET_CFG = {
     enabled: $jsGsEnabled,
     webAppUrl: $jsGsWebAppUrl,
@@ -1982,7 +2200,7 @@ $previewStageHtml
   var INITIAL_SHOWN_LIMIT = 100;
   var FETCH_STEP = 500;
   var currentShownLimit = INITIAL_SHOWN_LIMIT;
-  var activeRowLimit = 15;
+  var activeRowLimit = 100;
   var allRowEntries = [];
   var filteredRowEntries = [];
   var selectedRowIndex = -1;
@@ -2103,29 +2321,18 @@ $previewStageHtml
   }
 
   function syncStickyOffsets() {
-      var topTr = document.querySelector("thead tr.hdr-top");
-      if (topTr) {
-        var h = Math.round(topTr.getBoundingClientRect().height);
-        if (h > 10) {
-          html.style.setProperty("--hdr-top-h", h + "px");
-        }
-      }
-      var fnTh = document.querySelector("thead tr.hdr-sub th.c-fn");
-      var stThs = document.querySelectorAll("th.c-st, td.c-st");
-      if (fnTh) {
-        var w = Math.round(fnTh.getBoundingClientRect().width);
-        if (w > 40) {
-          html.style.setProperty("--sticky-fn-w", w + "px");
-          for (var i = 0; i < stThs.length; i++) {
-            stThs[i].style.left = w + "px";
-          }
+    var fnTh = document.querySelector("thead tr.hdr-sub th.c-fn");
+    var stThs = document.querySelectorAll("th.c-st, td.c-st");
+    if (fnTh) {
+      var w = Math.round(fnTh.getBoundingClientRect().width);
+      if (w > 40) {
+        html.style.setProperty("--sticky-fn-w", w + "px");
+        for (var i = 0; i < stThs.length; i++) {
+          stThs[i].style.left = w + "px";
         }
       }
     }
-  window.addEventListener("resize", function () {
-    syncStickyOffsets();
-    syncLaneConnectors();
-  });
+  }
 
   function parseDtMs(val) {
     if (!val) return NaN;
@@ -2320,6 +2527,14 @@ $previewStageHtml
     renderTop5BarList(document.getElementById("timeBarList"), yearMap, true);
   }
 
+  function getEffectiveRowCap(matchedTotal) {
+    var safeCap = Math.min(matchedTotal, MAX_SAFE_ROWS);
+    var desired = (currentShownLimit > INITIAL_SHOWN_LIMIT)
+      ? Math.max(activeRowLimit, currentShownLimit)
+      : Math.min(activeRowLimit, currentShownLimit);
+    return Math.max(0, Math.min(safeCap, desired));
+  }
+
   function updateShownGaugeCard(visibleCount, matchedTotal) {
     var card = document.getElementById("card-SHOWN");
     var valEl = document.getElementById("shownCountVal");
@@ -2391,14 +2606,6 @@ $previewStageHtml
     }
   }
 
-  function getEffectiveRowCap(matchedTotal) {
-    var safeCap = Math.min(matchedTotal, MAX_SAFE_ROWS);
-    var desired = (currentShownLimit > INITIAL_SHOWN_LIMIT)
-      ? Math.max(activeRowLimit, currentShownLimit)
-      : Math.min(activeRowLimit, currentShownLimit);
-    return Math.max(0, Math.min(safeCap, desired));
-  }
-
   function applyFilters() {
     var syncVal = (document.getElementById("syncSelect").value || "").toUpperCase();
     var kindVal = (document.getElementById("kindSelect").value || "").toLowerCase();
@@ -2418,8 +2625,6 @@ $previewStageHtml
         matchFlag = e.hasGps || (e.badgesCsv.indexOf("gps") !== -1);
       } else if (flagVal === "audio") {
         matchFlag = (e.kind === "audio" || e.badgesCsv.indexOf("audio") !== -1);
-      } else if (flagVal === "2000's" || flagVal === "2000s") {
-        matchFlag = (e.badgesCsv.indexOf("2000's") !== -1 || e.badgesCsv.indexOf("2000s") !== -1);
       }
 
       if (matchSync && matchKind && matchFlag) {
@@ -2446,6 +2651,7 @@ $previewStageHtml
     if (kc) kc.textContent = filteredRowEntries.length;
     if (fc) fc.textContent = filteredRowEntries.length;
 
+    scriptLocked = false;
     updateShownGaugeCard(shownNow, filteredRowEntries.length);
     refreshLimitWarningBanner(filteredRowEntries.length);
     renderChartPanels();
@@ -3078,16 +3284,22 @@ $previewStageHtml
     var pathEl = document.getElementById("detailFullPath");
     var pinTag = document.getElementById("detailPinTag");
 
+    var st = (entry.sync || "DRIFT").toUpperCase();
     if (pill) {
-      var st = (entry.sync || "DRIFT").toUpperCase();
       pill.textContent = st;
       pill.className = "demo-status-pill is-" + (st === "LOCKED" ? "locked" : (st === "PARTIAL" ? "partial" : "drift"));
+    }
+    var expBadge = document.getElementById("exportedSelectedBadge");
+    if (expBadge) {
+      expBadge.textContent = st;
+      expBadge.className = "badge " + (st === "LOCKED" ? "badge-sync-locked" : (st === "PARTIAL" ? "badge-sync-partial" : "badge-sync-drift"));
+      expBadge.style.display = "";
     }
     if (titleEl) titleEl.textContent = entry.fileName || "FILE INSPECTOR";
     if (pathEl) pathEl.textContent = entry.fullPath || "";
     if (pinTag) pinTag.style.display = (pinnedRowIndex === rowIdx) ? "inline-block" : "none";
 
-    if (BRIDGE_CFG.enabled) {
+        if (BRIDGE_CFG.enabled) {
       renderLivePreviewMedia(entry);
     }
     renderInspectorTimeline(entry);
@@ -3104,7 +3316,6 @@ $previewStageHtml
 
     sideInspector.classList.add("is-open");
     sideBackdrop.classList.add("is-open");
-    syncLaneConnectors();
     setTimeout(syncLaneConnectors, 360);
   }
 
@@ -3112,6 +3323,8 @@ $previewStageHtml
     hideEndpointTooltip();
     sideInspector.classList.remove("is-open");
     sideBackdrop.classList.remove("is-open");
+    var expBadge = document.getElementById("exportedSelectedBadge");
+    if (expBadge) expBadge.style.display = "none";
     pinnedRowIndex = -1;
   }
 
@@ -3171,12 +3384,12 @@ $previewStageHtml
       }
     });
   }
+  window.addEventListener("mouseup", function () { isDraggingScrollbar = false; });
 
-  window.addEventListener("mousedown", function (ev) {
-      if (ev.clientX > window.innerWidth - 18 || ev.clientY > window.innerHeight - 18) {
-        isDraggingScrollbar = true;
-      }
-    });
+  window.addEventListener("resize", function () {
+    syncStickyOffsets();
+    syncLaneConnectors();
+  });
 
   function postStopBridgeSignal() {
     if (!BRIDGE_CFG.enabled || !BRIDGE_CFG.port) return;
@@ -3192,28 +3405,88 @@ $previewStageHtml
   window.addEventListener("pagehide", postStopBridgeSignal);
   window.addEventListener("beforeunload", postStopBridgeSignal);
 
-  applyFilters();
-  syncStickyOffsets();
+  // === STABLE_50_51_PANEL_SYNC ===
+    function syncStablePanelsRightEdge() {
+      var summaryPane = document.querySelector(".summary-pane");
+      var tbl = document.getElementById("mpTbl");
+      if (!summaryPane) return;
+
+      var leftPad = window.innerWidth <= 640 ? 8 : 14;
+      var maxViewportWidth = Math.max(280, document.documentElement.clientWidth - (leftPad * 2));
+
+      if (window.innerWidth > 820 && tbl) {
+        var subThs = tbl.querySelectorAll("thead tr.hdr-sub th");
+        if (subThs && subThs.length >= 6) {
+          var paneRect = summaryPane.getBoundingClientRect();
+          var capRect = subThs[4].getBoundingClientRect();
+          var creRect = subThs[5].getBoundingClientRect();
+          var targetRightX = (capRect.right + creRect.left) / 2;
+          var desiredWidth = Math.round(targetRightX - paneRect.left);
+          var minReasonable = 480;
+          if (desiredWidth >= minReasonable) {
+            var clampedTop5 = Math.min(desiredWidth, maxViewportWidth);
+            summaryPane.style.setProperty("--top5-align-width", clampedTop5 + "px");
+          }
+        }
+      } else {
+        summaryPane.style.removeProperty("--top5-align-width");
+      }
+
+      var alignedWidth = Math.min(
+        Math.max(280, Math.round(summaryPane.getBoundingClientRect().width || maxViewportWidth)),
+        maxViewportWidth
+      );
+
+      var targets = document.querySelectorAll(".query-select-bar, .limit-msg-box, .status-msg-box");
+      targets.forEach(function (el) {
+        el.style.setProperty("--panel-right-align-width", alignedWidth + "px");
+      });
+    }
+
+    window.addEventListener("load", function () {
+      syncStablePanelsRightEdge();
+      setTimeout(syncStablePanelsRightEdge, 60);
+    });
+    window.addEventListener("resize", syncStablePanelsRightEdge);
+
+    applyFilters();
+    syncStickyOffsets();
+    if (HELPER_PS1_MAJOR_MISMATCH && HELPER_MISMATCH_MSG) {
+      showStatusBanner(HELPER_MISMATCH_MSG, "error", 0);
+    }
 })();
 </script>
 </body>
 </html>
-"@)
-[System.IO.File]::WriteAllText($htmlPath, $sb.ToString(), $utf8NoBom)
-    Write-MpLog -Stage "WRITE_HTML" -Message "Wrote HTML '$htmlPath'" -Level "DEBUG"
+"@
+)
 
-    if ($open.IsPresent -and (Test-Path -LiteralPath $htmlPath -PathType Leaf)) {
+    [System.IO.File]::WriteAllText($htmlPath, $sb.ToString(), $utf8NoBom)
+    Write-MpLog -Stage "WRITE_HTML" -Message "Wrote HTML '$htmlPath' ($total rows)" -Level "DEBUG"
+
+    if ($Open.IsPresent -and (Test-Path -LiteralPath $htmlPath)) {
         Start-Process -FilePath $htmlPath | Out-Null
     }
 
-    } catch {
-    Write-MpLog -Stage "FATAL" -Level "ERROR" -Message $_.Exception.Message
-    throw
-} finally {
-    if ($null -ne $prevConsoleOutEnc) {
-        try { [Console]::OutputEncoding = $prevConsoleOutEnc } catch {}
+    if ((Assert-PreviewAllowed -Preview:$Preview) -and $null -ne $bridgeJob) {
+        Wait-ForBridgeStopEnter -Job $bridgeJob
     }
-    if (-not [string]::IsNullOrWhiteSpace($resolvedLogPath)) {
+
+    Write-MpLog -Stage "DONE" -Message "Completed in $($globalSw.Elapsed.TotalSeconds.ToString('0.00'))s"
+    } catch {
+        Write-MpLog -Stage "ERROR" -Message $_.Exception.Message -Level "ERROR"
+        throw
+    } finally {
+        if ($null -ne $zipJob) {
+            try { Stop-Job -Job $zipJob -ErrorAction SilentlyContinue } catch {}
+            try { Remove-Job -Job $zipJob -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        if ($null -ne $bridgeJob) {
+            try { Stop-Job -Job $bridgeJob -ErrorAction SilentlyContinue } catch {}
+            try { Remove-Job -Job $bridgeJob -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        if ($null -ne $prevConsoleOutEnc) {
+            try { [Console]::OutputEncoding = $prevConsoleOutEnc } catch {}
+        }
         Flush-MpLog -OutFilePath $resolvedLogPath
     }
-}
