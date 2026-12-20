@@ -10,35 +10,36 @@ param(
     [string]$Theme = "Auto",
     [int]$BatchSize = 250,
     [int64]$Tolerance = 30,
-    [int]$Workers = 4,
+    [int]$Workers = 8,
     [int]$HoverDelayMs = 15000,
     [string]$HelperPath = "",
     [string]$LogPath = "",
     [string]$CssPath = "",
+    [string]$UserConfigPath = "",
     [switch]$Recursive,
     [switch]$Fast,
     [switch]$AudioCheck,
     [switch]$Sha256,
     [switch]$SelfContained,
     [switch]$Open,
-    [switch]$Preview,
+    [switch]$NoPreview,
     [switch]$TraceLog,
     [switch]$ConsoleLog,
+    [switch]$MusicBrainz,
     [int]$ZipDelaySec = 15
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.02.50.0"
-$ScriptRelease = "1.02.50.0"
+$ScriptVersion = "1.02.61.0"
+$ScriptRelease = "1.02.61.0"
 
 function Get-MajorVersionNumber {
     param([string]$VersionText)
     if ([string]::IsNullOrWhiteSpace($VersionText)) {
         return $null
     }
-    # "1.02 (100004)", "version 2.02 (100004, schema=1)", "ver. 1.02" などからメジャー番号を抽出
     if ($VersionText -match '(?i)(?:^|[^a-z0-9])(?:version|ver\.?)?\s*v?(\d+)\.\d+(?:\.\d+|-?\d+)*') {
         return [int]$Matches[1]
     }
@@ -111,6 +112,7 @@ function Get-MpMaxSafeRows {
 
 $script:MaxSafeRows = Get-MpMaxSafeRows
 $globalSw = [System.Diagnostics.Stopwatch]::StartNew()
+$script:LastLogMs = 0L
 
 $ScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
     $PSScriptRoot
@@ -187,6 +189,64 @@ function T([string]$Key) {
 
 Initialize-MpLanguage -SearchDirs @((Get-Location).Path)
 
+function Get-UserBirthYearConfig {
+    param(
+        [string]$ExplicitUserConfigPath,
+        [string[]]$SearchDirs
+    )
+
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitUserConfigPath)) {
+        [void]$candidates.Add($ExplicitUserConfigPath)
+    }
+    foreach ($d in @($SearchDirs)) {
+        if (-not [string]::IsNullOrWhiteSpace($d)) {
+            [void]$candidates.Add((Join-Path $d "user.json"))
+        }
+    }
+
+    foreach ($cand in ($candidates | Select-Object -Unique)) {
+        try {
+            if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+            $raw = [System.IO.File]::ReadAllText($cand, [System.Text.UTF8Encoding]::new($false))
+            $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $obj) { continue }
+
+            $rawYear = $null
+            if ($obj.PSObject.Properties["birth_year"] -and $null -ne $obj.birth_year) {
+                $rawYear = $obj.birth_year
+            } elseif ($obj.PSObject.Properties["birthYear"] -and $null -ne $obj.birthYear) {
+                $rawYear = $obj.birthYear
+            } elseif ($obj.PSObject.Properties["profile"] -and $null -ne $obj.profile) {
+                if ($obj.profile.PSObject.Properties["birth_year"] -and $null -ne $obj.profile.birth_year) {
+                    $rawYear = $obj.profile.birth_year
+                } elseif ($obj.profile.PSObject.Properties["birthYear"] -and $null -ne $obj.profile.birthYear) {
+                    $rawYear = $obj.profile.birthYear
+                }
+            }
+
+            if ($null -ne $rawYear -and ([string]$rawYear).Trim() -match '^(19\d\d|20\d\d)$') {
+                $yrInt = [int]$Matches[1]
+                if ($yrInt -ge 1900 -and $yrInt -le 2100) {
+                    $resolvedPath = (Resolve-Path -LiteralPath $cand).ProviderPath
+                    return [PSCustomObject]@{
+                        HasBirthYear = $true
+                        BirthYear    = $yrInt
+                        SourcePath   = $resolvedPath
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    return [PSCustomObject]@{
+        HasBirthYear = $false
+        BirthYear    = 0
+        SourcePath   = ""
+    }
+}
+
+$script:UserCfg = Get-UserBirthYearConfig -ExplicitUserConfigPath $UserConfigPath -SearchDirs @($ScriptDir, (Get-Location).Path, $OutPath)
 $script:LogBuffer = [System.Collections.Generic.List[string]]::new()
 
 function Write-MpLog {
@@ -298,6 +358,7 @@ function Build-HelperArguments {
         [switch]$Fast,
         [switch]$AudioCheck,
         [switch]$Sha256,
+        [switch]$MusicBrainz,
         [switch]$SelfContained
     )
 
@@ -323,6 +384,9 @@ function Build-HelperArguments {
     if ($SelfContained.IsPresent) {
         $argsList.Add("--self-contained")
     }
+    if ($MusicBrainz.IsPresent) {
+        $argsList.Add("--musicbrainz")
+    }
 
     $argsList.Add($TargetPath)
     return $argsList.ToArray()
@@ -330,10 +394,10 @@ function Build-HelperArguments {
 
 function Assert-PreviewAllowed {
     param(
-        [switch]$Preview
+        [switch]$previewEnabled
     )
 
-    return [bool]$Preview.IsPresent
+    return [bool]$previewEnabled
 }
 
 function Invoke-HelperWithProgress {
@@ -494,6 +558,7 @@ function Resolve-HelperVersionText([string]$HelperExePath) {
     }
     return "ver. $ScriptVersion"
 }
+
 function Resolve-ExternalCssText {
     param(
         [string]$ExplicitCssPath,
@@ -575,14 +640,17 @@ function Format-KindContainerCell([string]$Kind, [string]$Container) {
 
 function Format-BadgesCellHtml([object[]]$Badges, [int]$DupCount = 0) {
     $sbB = [System.Text.StringBuilder]::new()
+    $hiddenBadgeCodes = @("CP", "CHRONO-PULSE", "MEDIAPULSE")
 
     if ($null -ne $Badges -and $Badges.Count -gt 0) {
         foreach ($b in $Badges) {
             if ($null -eq $b) { continue }
             $code = [string]$b.Code
             if ([string]::IsNullOrWhiteSpace($code)) { continue }
+            $up = $code.Trim().ToUpperInvariant()
+            if ($hiddenBadgeCodes -contains $up) { continue }
+
             $tip = [string]$b.Tooltip
-            $up = $code.ToUpperInvariant()
             $extraCls = if ($up -eq "MISSMATCH" -or $up -eq "MISMATCH") { " badge-mismatch" } elseif ($up -eq "GPS") { " badge-gps" } else { "" }
             [void]$sbB.Append("<span class='badge$extraCls' title='$(Html-Enc $tip)'>$(Html-Enc $code)</span>")
         }
@@ -595,6 +663,7 @@ function Format-BadgesCellHtml([object[]]$Badges, [int]$DupCount = 0) {
 
     return $sbB.ToString()
 }
+
 function Format-VideoCodecCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val)) { return "<span class='na-val'>n/a</span>" }
     return "<span class='badge badge-codec'>$(Html-Enc $Val.Trim())</span>"
@@ -716,6 +785,7 @@ function Apply-DuplicateCounts {
         $it | Add-Member -NotePropertyName "dup_count" -NotePropertyValue $c -Force
     }
 }
+
 function Format-EncoderToolCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val)) { return "<span class='na-val'>n/a</span>" }
     return "<span class='cam-detail'>$(Html-Enc $Val.Trim())</span>"
@@ -743,6 +813,8 @@ function Convert-RawStructBatch {
 
         $pMod = Get-NestedStr $r @("prime_candidate_modified")
         if ([string]::IsNullOrWhiteSpace($pMod)) { $pMod = Get-NestedStr $r @("fs_eval", "prime_candidate_modified_dt") }
+
+        $mbFirstRel = Get-NestedStr $r @("musicbrainz", "first_release_date")
 
         $tShoot = Get-NestedStr $r @("tag", "shooting_dt", "text")
         if ([string]::IsNullOrWhiteSpace($tShoot)) { $tShoot = Get-NestedStr $r @("tag", "shooting_dt") }
@@ -795,6 +867,25 @@ function Convert-RawStructBatch {
         $aCodec      = Get-OptProp $dash "a_codec"
         $aBitrate    = Get-OptProp $dash "a_bitrate_kbps"
         $aSampleRate = Get-OptProp $dash "a_sample_rate"
+
+        $audioArtist = Get-OptProp $dash "audio_artist"
+        if ([string]::IsNullOrWhiteSpace($audioArtist) -and $r.PSObject.Properties["audio_tags"]) { $audioArtist = Get-OptProp $r.audio_tags "artist" }
+
+        $audioAlbum  = Get-OptProp $dash "audio_album"
+        if ([string]::IsNullOrWhiteSpace($audioAlbum) -and $r.PSObject.Properties["audio_tags"]) { $audioAlbum = Get-OptProp $r.audio_tags "album" }
+
+        $audioTrackNo = Get-OptProp $dash "audio_tracknumber"
+        if ([string]::IsNullOrWhiteSpace($audioTrackNo) -and $r.PSObject.Properties["audio_tags"]) { $audioTrackNo = Get-OptProp $r.audio_tags "tracknumber" }
+
+        $audioTitle  = Get-OptProp $dash "audio_title"
+        if ([string]::IsNullOrWhiteSpace($audioTitle) -and $r.PSObject.Properties["audio_tags"]) { $audioTitle = Get-OptProp $r.audio_tags "title" }
+
+        $audioComposer = Get-OptProp $dash "audio_composer"
+        if ([string]::IsNullOrWhiteSpace($audioComposer) -and $r.PSObject.Properties["audio_tags"]) { $audioComposer = Get-OptProp $r.audio_tags "composer" }
+
+        $audioLyricist = Get-OptProp $dash "audio_lyricist"
+        if ([string]::IsNullOrWhiteSpace($audioLyricist) -and $r.PSObject.Properties["audio_tags"]) { $audioLyricist = Get-OptProp $r.audio_tags "lyricist" }
+
         $rgDisp      = Get-OptProp $dash "replay_gain_display"
         $rgTrack     = Get-OptProp $dash "replay_gain_track"
         $rgAlbum     = Get-OptProp $dash "replay_gain_album"
@@ -856,6 +947,7 @@ function Convert-RawStructBatch {
             sync_status              = $syncSt
             prime_candidate_created  = $pCreate
             prime_candidate_modified = $pMod
+            mb_first_release_date    = $mbFirstRel
             tag_shooting_dt          = $tShoot
             tag_create_dt            = $tCreate
             ext_create_dt            = $eCreate
@@ -875,6 +967,12 @@ function Convert-RawStructBatch {
             a_codec                  = $aCodec
             a_bitrate_kbps           = $aBitrate
             a_sample_rate            = $aSampleRate
+            audio_title              = $audioTitle
+            audio_artist             = $audioArtist
+            audio_album              = $audioAlbum
+            audio_tracknumber        = $audioTrackNo
+            audio_composer           = $audioComposer
+            audio_lyricist           = $audioLyricist
             replay_gain_display      = $rgDisp
             replay_gain_track        = $rgTrack
             replay_gain_album        = $rgAlbum
@@ -899,6 +997,7 @@ function Convert-RawStructBatch {
 
     return $list.ToArray()
 }
+
 function Get-GoogleSheetConfig {
     param([string]$BaseDir)
     $cfgPath = Join-Path $BaseDir "mediapulse_gsheet.json"
@@ -934,13 +1033,14 @@ function Start-LocalBridgeJob {
         [string]$AllowedRoot,
         [int]$Port,
         [string]$Token,
-        [bool]$EnablePreview
+        [bool]$EnablePreview,
+        [int]$HeartbeatTimeoutSec = 25
     )
-    return Start-Job -ArgumentList $AllowedRoot, $Port, $Token, $EnablePreview -ScriptBlock {
-        param($RootDir, $ListenPort, $AuthToken, $AllowPreview)
+    return Start-Job -ArgumentList $AllowedRoot, $Port, $Token, $EnablePreview, $HeartbeatTimeoutSec -ScriptBlock {
+        param($RootDir, $ListenPort, $AuthToken, $AllowPreview, $TimeoutSec)
         Add-Type -AssemblyName System.Net.HttpListener -ErrorAction SilentlyContinue
         $listener = [System.Net.HttpListener]::new()
-        $prefix = "http://127.0.0.1:" + $ListenPort
+        $prefix = "http://127.0.0.1:" + $ListenPort + "/"
         $listener.Prefixes.Add($prefix)
 
         function Get-MimeTypeLocal([string]$FilePath) {
@@ -983,14 +1083,43 @@ function Start-LocalBridgeJob {
             }
         }
 
+        $lastHeartbeat = [DateTime]::UtcNow
+        $heartbeatSeen = $false
+
         try {
             $listener.Start()
             while ($listener.IsListening) {
-                $ctx = $listener.GetContext()
+                $asyncResult = $listener.BeginGetContext($null, $null)
+                while (-not $asyncResult.AsyncWaitHandle.WaitOne(500)) {
+                    if ($heartbeatSeen -and $TimeoutSec -gt 0) {
+                        $elapsed = ([DateTime]::UtcNow - $lastHeartbeat).TotalSeconds
+                        if ($elapsed -ge $TimeoutSec) {
+                            Write-Output "BRIDGE_STOP_REASON: HEARTBEAT_TIMEOUT"
+                            $listener.Stop()
+                            break
+                        }
+                    }
+                }
+                if (-not $listener.IsListening) { break }
+
+                try {
+                    $ctx = $listener.EndGetContext($asyncResult)
+                } catch {
+                    break
+                }
+
                 $req = $ctx.Request
                 $res = $ctx.Response
                 $res.Headers.Add("Access-Control-Allow-Origin", "*")
                 $res.Headers.Add("Cache-Control", "no-store, no-cache, must-revalidate")
+
+                if ($req.HttpMethod -eq "OPTIONS") {
+                    $res.StatusCode = 204
+                    $res.Headers.Add("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+                    $res.Headers.Add("Access-Control-Allow-Headers", "Range, Content-Type")
+                    $res.Close()
+                    continue
+                }
 
                 $tok = [string]$req.QueryString["token"]
                 if ($tok -ne $AuthToken) {
@@ -1001,9 +1130,31 @@ function Start-LocalBridgeJob {
                     continue
                 }
 
+                $localPath = $req.Url.AbsolutePath.ToLowerInvariant()
+
+                if ($localPath -eq "/ping") {
+                    $lastHeartbeat = [DateTime]::UtcNow
+                    $heartbeatSeen = $true
+                    $res.StatusCode = 200
+                    $res.ContentType = "application/json; charset=utf-8"
+                    $buf = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+                    $res.OutputStream.Write($buf, 0, $buf.Length)
+                    $res.Close()
+                    continue
+                }
+
+                if ($localPath -eq "/stop") {
+                    Write-Output "BRIDGE_STOP_REASON: EXPLICIT_STOP"
+                    $res.StatusCode = 200
+                    $res.ContentType = "application/json; charset=utf-8"
+                    $buf = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+                    $res.OutputStream.Write($buf, 0, $buf.Length)
+                    $res.Close()
+                    break
+                }
+
                 $pathParam = [string]$req.QueryString["path"]
                 $safeFile = Resolve-SafeTargetPath -RawPath $pathParam -BaseRoot $RootDir
-                $localPath = $req.Url.AbsolutePath.ToLowerInvariant()
 
                 if ($localPath -eq "/select") {
                     if ([string]::IsNullOrWhiteSpace($safeFile)) {
@@ -1047,19 +1198,58 @@ function Start-LocalBridgeJob {
                         continue
                     }
 
-                    $bytes = [System.IO.File]::ReadAllBytes($safeFile)
-                    $res.StatusCode = 200
-                    $res.ContentType = Get-MimeTypeLocal -FilePath $safeFile
-                    $res.ContentLength64 = $bytes.Length
-                    $res.OutputStream.Write($bytes, 0, $bytes.Length)
-                    $res.Close()
-                    continue
-                }
+                    $totalLen = $fi.Length
+                    $start = 0L
+                    $end = $totalLen - 1L
+                    $isRange = $false
 
-                if ($localPath -eq "/stop") {
-                    $res.StatusCode = 200
-                    $res.Close()
-                    break
+                    $rangeHdr = [string]$req.Headers["Range"]
+                    if ($rangeHdr -match '^bytes=(\d*)-(\d*)$') {
+                        $isRange = $true
+                        if (-not [string]::IsNullOrEmpty($Matches[1])) { $start = [int64]$Matches[1] }
+                        if (-not [string]::IsNullOrEmpty($Matches[2])) { $end = [int64]$Matches[2] }
+                        if ($start -gt $end -or $start -ge $totalLen) {
+                            $res.StatusCode = 416
+                            $res.Headers.Add("Content-Range", "bytes */$totalLen")
+                            $res.Close()
+                            continue
+                        }
+                    }
+
+                    $length = $end - $start + 1L
+                    $res.StatusCode = if ($isRange) { 206 } else { 200 }
+                    $res.ContentType = Get-MimeTypeLocal -FilePath $safeFile
+                    $res.Headers.Add("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                    $res.Headers.Add("Access-Control-Allow-Headers", "Range, Content-Type")
+                    $res.Headers.Add("Accept-Ranges", "bytes")
+                    if ($isRange) {
+                        $res.Headers.Add("Content-Range", "bytes $start-$end/$totalLen")
+                    }
+                    $res.ContentLength64 = $length
+
+                    if ($req.HttpMethod -ne "HEAD") {
+                        $fs = [System.IO.FileStream]::new($safeFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                        try {
+                            [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
+                            $buffer = New-Object byte[] 65536
+                            $remaining = $length
+                            while ($remaining -gt 0) {
+                                $toRead = [int][Math]::Min([int64]$buffer.Length, $remaining)
+                                $read = $fs.Read($buffer, 0, $toRead)
+                                if ($read -le 0) { break }
+                                try {
+                                    $res.OutputStream.Write($buffer, 0, $read)
+                                } catch {
+                                    break
+                                }
+                                $remaining -= $read
+                            }
+                        } finally {
+                            $fs.Dispose()
+                        }
+                    }
+                    try { $res.Close() } catch {}
+                    continue
                 }
 
                 $res.StatusCode = 404
@@ -1067,7 +1257,9 @@ function Start-LocalBridgeJob {
                 $res.OutputStream.Write($buf, 0, $buf.Length)
                 $res.Close()
             }
-        } catch {} finally {
+        } catch {
+            Write-Output ("BRIDGE_ERR: " + $_.Exception.ToString())
+        } finally {
             try { $listener.Stop(); $listener.Close() } catch {}
         }
     }
@@ -1075,33 +1267,19 @@ function Start-LocalBridgeJob {
 
 function Wait-ForBridgeStopEnter {
     param([System.Management.Automation.Job]$Job)
-    Write-Host ""
-    Write-Host (T "BRIDGE_RUNNING_MSG").Replace("{PORT}", [string]$bridgePort).Replace("{ROOT}", $resolvedTarget)
-    Write-Host (T "BRIDGE_STOP_PROMPT")
+    if ($null -eq $Job) { return }
 
-    try {
-        if ([System.Console]::IsInputRedirected) {
-            return
-        }
-        while ($true) {
-            if ($null -ne $Job -and $Job.State -notin @("Running", "NotStarted")) {
-                break
-            }
-            if ([System.Console]::KeyAvailable) {
-                $keyInfo = [System.Console]::ReadKey($true)
-                if ($keyInfo.Key -eq [System.ConsoleKey]::Enter) {
-                    break
-                }
-            }
-            Start-Sleep -Milliseconds 120
-        }
-    } catch {
-      # 【前の目印】Wait-ForBridgeStopEnter 関数の終わり
-              try {
-                  [void][System.Console]::ReadLine()
-              } catch {}
-          }
-      }
+    while ($Job.State -in @("Running", "NotStarted")) {
+        Start-Sleep -Milliseconds 500
+    }
+
+    $jobOut = ($Job | Receive-Job -Keep 2>&1 | Out-String).Trim()
+    if (-not [string]::IsNullOrWhiteSpace($jobOut)) {
+        $lvl = if ($Job.State -eq "Failed") { "WARN" } else { "INFO" }
+        Write-MpLog -Stage "BRIDGE" -Message $jobOut -Level $lvl
+    }
+}
+
 $prevConsoleOutEnc = $null
 $resolvedLogPath = ""
 
@@ -1149,10 +1327,10 @@ try {
         -Fast:$Fast `
         -AudioCheck:$AudioCheck `
         -Sha256:$Sha256 `
-        -SelfContained:$SelfContained
+        -SelfContained:$SelfContained `
+        -MusicBrainz:$MusicBrainz
 
     Write-MpLog -Stage "HELPER_EXEC" -Message "Invoking helper: '$helperExe' $($goArgs -join ' ')" -Level "DEBUG"
-
 
     $prevConsoleOutEnc = [Console]::OutputEncoding
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -1169,7 +1347,6 @@ try {
         throw "Helper exited with code $goExit"
     }
 
-    # -version から実際のヘルパーバージョン文字列を取得
     $helperVersionHeader = ""
     try {
         $verOut = & $helperExe -version 2>$null
@@ -1203,7 +1380,6 @@ try {
         Write-MpLog -Stage "VERSION" -Level "WARN" -Message "$mismatchMsg (ps1='$ScriptVersion ($ScriptRelease)', helper='$helperVerText', raw='$([string]$helperVersionHeader)')"
     }
 
-    # JSON パース対象から万が一のバージョン行を除外して結合
     $jsonOnlyLines = @($rawJsonLines | Where-Object { $_ -notmatch '(?i)^\s*(?:chrono[_-]pulse-helper\s+)?version\s+v?\d+\.\d+' })
     $joined = if ($null -eq $jsonOnlyLines) { "" } else { ($jsonOnlyLines -join "`n").Trim() }
 
@@ -1213,10 +1389,10 @@ try {
         $rawRecords = @($parsed)
     }
 
-      Write-MpLog -Stage "JSON_PARSE" -Message "Parsed $($joined.Length) chars into $($rawRecords.Count) raw records" -Level "DEBUG"
-      Test-HelperSchemaVersion -Items $rawRecords -ExpectedVersion $ExpectedSchemaVersion -HelperVerLabel $helperVerText
+    Write-MpLog -Stage "JSON_PARSE" -Message "Parsed $($joined.Length) chars into $($rawRecords.Count) raw records" -Level "DEBUG"
+    Test-HelperSchemaVersion -Items $rawRecords -ExpectedVersion $ExpectedSchemaVersion -HelperVerLabel $helperVerText
 
-      $normalized = [System.Collections.Generic.List[object]]::new($rawRecords.Count)
+    $normalized = [System.Collections.Generic.List[object]]::new($rawRecords.Count)
     for ($offset = 0; $offset -lt $rawRecords.Count; $offset += $BatchSize) {
         $end = [Math]::Min($offset + $BatchSize - 1, $rawRecords.Count - 1)
         $chunk = $rawRecords[$offset..$end]
@@ -1232,9 +1408,9 @@ try {
     $total = $items.Count
 
     foreach ($dbgIt in $items) {
-        Write-MpLog -Stage "ROW_MAP" -Message "File=$($dbgIt.file_name) | Sync=$($dbgIt.sync_status) | CandC=$($dbgIt.prime_candidate_created) | TagS=$($dbgIt.tag_shooting_dt) | TagC=$($dbgIt.tag_create_dt) | ExtC=$($dbgIt.ext_create_dt) | ExtM=$($dbgIt.ext_modify_dt) | FsC=$($dbgIt.fs_created_dt) | FsM=$($dbgIt.fs_modified_dt)" -Level "DEBUG"
+        Write-MpLog -Stage "ROW_MAP" -Message "File=$($dbgIt.file_name) | Sync=$($dbgIt.sync_status) | CandC=$($dbgIt.prime_candidate_created) | MbRel=$($dbgIt.mb_first_release_date) | TagS=$($dbgIt.tag_shooting_dt) | TagC=$($dbgIt.tag_create_dt) | ExtC=$($dbgIt.ext_create_dt) | ExtM=$($dbgIt.ext_modify_dt) | FsC=$($dbgIt.fs_created_dt) | FsM=$($dbgIt.fs_modified_dt)" -Level "DEBUG"
     }
-
+    $mbLitClass = if ($MusicBrainz.IsPresent) { " is-lit" } else { " is-unlit" }
     $locked = 0; $partial = 0; $drift = 0
     $badgeItems = 0; $gpsItems = 0; $mismatchItems = 0; $audioItems = 0; $sha256Items = 0
     $mpBadgeCount = 0; $etBadgeCount = 0; $fpBadgeCount = 0; $fmBadgeCount = 0; $itBadgeCount = 0
@@ -1293,8 +1469,7 @@ try {
         if ($hasMm) { $mismatchItems++ }
         if ($hasAudioB -or $tfKind -eq "audio") { $audioItems++ }
         if (@($it.badges).Count -gt 0) { $badgeItems++ }
-
-        }
+    }
 
     if (-not (Test-Path -LiteralPath $OutPath)) {
         New-Item -ItemType Directory -Path $OutPath -Force | Out-Null
@@ -1374,6 +1549,8 @@ try {
     $showAudioCheckCols = $AudioCheck.IsPresent
 
     $grpResolvedDate = T "RESOLVED DATE"
+    $grpMusicBrainz  = T "MUSICBRAINZ"
+    $colReleased     = T "RELEASED"
     $grpEmbeddedTag  = T "EMBEDDED TAG"
     $grpNameParsed   = T "NAME PARSED"
     $grpFileSystem   = T "FILE SYSTEM"
@@ -1387,6 +1564,7 @@ try {
     $colSyncStatus  = T "Sync Status"
     $colCreated     = T "Created"
     $colModified    = T "Modified"
+    $colMbRelease   = T "MB Release"
     $colCaptured    = T "Captured"
     $colBadges      = T "Badges"
     $colTypeFormat  = T "Type / Format"
@@ -1399,6 +1577,12 @@ try {
     $colColorSpace  = T "Color Space"
     $colHdr         = T "HDR"
     $colSampleRate  = T "Sample Rate"
+    $colAudioArtist   = T "Artist"
+    $colAudioAlbum    = T "Album"
+    $colAudioTrackNo  = T "Track #"
+    $colAudioTitle    = T "Title"
+    $colAudioComposer = T "Composer"
+    $colAudioLyricist = T "Lyricist"
     $colReplayGain  = T "Replay Gain"
     $colMeasuredDb  = T "Measured"
     $colPeakDb      = T "Peak"
@@ -1410,7 +1594,9 @@ try {
     $colDeviceCam   = T "Device / Camera"
     $colEncoderTool = T "Encoder / Tool"
 
-    $audioExtraSpans = if ($showAudioCheckCols) { 6 } else { 2 }
+    $audioAddedCols    = 6
+    $audioExtraSpans   = $(if ($showAudioCheckCols) { 6 } else { 2 }) + $audioAddedCols
+    $audioGroupColspan = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
 
     $topGroupRow = [System.Collections.Generic.List[string]]::new()
     $subColRow   = [System.Collections.Generic.List[string]]::new()
@@ -1421,8 +1607,8 @@ try {
     [void]$topGroupRow.Add((Tsv-Clean $grpResolvedDate)); [void]$topGroupRow.Add("")
     [void]$subColRow.Add((Tsv-Clean $colCreated));        [void]$subColRow.Add((Tsv-Clean $colModified))
 
-    [void]$topGroupRow.Add((Tsv-Clean $grpEmbeddedTag)); [void]$topGroupRow.Add("")
-    [void]$subColRow.Add((Tsv-Clean $colCaptured));      [void]$subColRow.Add((Tsv-Clean $colCreated))
+    [void]$topGroupRow.Add((Tsv-Clean $grpEmbeddedTag)); [void]$topGroupRow.Add(""); [void]$topGroupRow.Add("")
+    [void]$subColRow.Add((Tsv-Clean $colMbRelease));     [void]$subColRow.Add((Tsv-Clean $colCaptured)); [void]$subColRow.Add((Tsv-Clean $colCreated))
 
     [void]$topGroupRow.Add((Tsv-Clean $grpNameParsed)); [void]$topGroupRow.Add("")
     [void]$subColRow.Add((Tsv-Clean $colCreated));      [void]$subColRow.Add((Tsv-Clean $colModified))
@@ -1442,6 +1628,7 @@ try {
     if ($showAudioCheckCols) {
         [void]$subColRow.Add((Tsv-Clean $colReplayGain)); [void]$subColRow.Add((Tsv-Clean $colMeasuredDb)); [void]$subColRow.Add((Tsv-Clean $colPeakDb)); [void]$subColRow.Add((Tsv-Clean $colGainAdjust))
     }
+    [void]$subColRow.Add((Tsv-Clean $colAudioArtist)); [void]$subColRow.Add((Tsv-Clean $colAudioAlbum)); [void]$subColRow.Add((Tsv-Clean $colAudioTrackNo)); [void]$subColRow.Add((Tsv-Clean $colAudioTitle)); [void]$subColRow.Add((Tsv-Clean $colAudioComposer)); [void]$subColRow.Add((Tsv-Clean $colAudioLyricist))
 
     [void]$topGroupRow.Add((Tsv-Clean $grpStreamCompat)); for ($i = 0; $i -lt 3; $i++) { [void]$topGroupRow.Add("") }
     [void]$subColRow.Add((Tsv-Clean $colProfileTier)); [void]$subColRow.Add((Tsv-Clean $colProgressive)); [void]$subColRow.Add((Tsv-Clean $colCfr)); [void]$subColRow.Add((Tsv-Clean $colAudio48k))
@@ -1464,6 +1651,7 @@ try {
         [void]$rowVals.Add((Tsv-Clean $it.sync_status))
         [void]$rowVals.Add((Tsv-Clean $it.prime_candidate_created))
         [void]$rowVals.Add((Tsv-Clean $it.prime_candidate_modified))
+        [void]$rowVals.Add((Tsv-Clean $it.mb_first_release_date))
         [void]$rowVals.Add((Tsv-Clean $it.tag_shooting_dt))
         [void]$rowVals.Add((Tsv-Clean $it.tag_create_dt))
         [void]$rowVals.Add((Tsv-Clean $it.ext_create_dt))
@@ -1475,12 +1663,16 @@ try {
         $cRaw = if ([string]::IsNullOrWhiteSpace($it.container)) { "" } else { $it.container.Trim().ToLowerInvariant() }
         $typeFmtTxt = if (-not [string]::IsNullOrWhiteSpace($cRaw) -and $cRaw -notin @("n/a", "unknown", "-")) { "$k/$cRaw" } else { $k }
 
-$bParts = [System.Collections.Generic.List[string]]::new()
+        $bParts = [System.Collections.Generic.List[string]]::new()
+        $hiddenBadgeCodesTsv = @("CP", "CHRONO-PULSE", "MEDIAPULSE")
         foreach ($b in @($it.badges)) {
             if ($null -eq $b) { continue }
             $bCode = ([string]$b.Code).Trim()
+            if ([string]::IsNullOrWhiteSpace($bCode)) { continue }
+            $bUp = $bCode.ToUpperInvariant()
+            if ($hiddenBadgeCodesTsv -contains $bUp) { continue }
             $bTip  = ([string]$b.Tooltip).Trim()
-            if ($bCode.ToUpperInvariant() -eq "SHA256") {
+            if ($bUp -eq "SHA256") {
                 $hashVal = if (-not [string]::IsNullOrWhiteSpace($it.sha256)) { ([string]$it.sha256).Trim() } else { $bTip }
                 if (-not [string]::IsNullOrWhiteSpace($hashVal)) { $bParts.Add("SHA256($hashVal)") } else { $bParts.Add($bCode) }
             } elseif (-not [string]::IsNullOrWhiteSpace($bTip) -and $bTip -ine $bCode) {
@@ -1502,7 +1694,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
 
         if ($isNonMediaBlank) {
             for ($i = 0; $i -lt 6; $i++) { [void]$rowVals.Add("") }
-            $aCols = if ($showAudioCheckCols) { 7 } else { 3 }
+            $aCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
             for ($i = 0; $i -lt $aCols; $i++) { [void]$rowVals.Add("") }
             for ($i = 0; $i -lt 4; $i++) { [void]$rowVals.Add("") }
         } elseif ($isAudioOnlyRes) {
@@ -1512,6 +1704,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
             if ($showAudioCheckCols) {
                 [void]$rowVals.Add((Tsv-Clean $it.replay_gain_display)); [void]$rowVals.Add((Tsv-Clean $it.measured_db)); [void]$rowVals.Add((Tsv-Clean $it.peak_db)); [void]$rowVals.Add((Tsv-Clean $it.gain_db))
             }
+            [void]$rowVals.Add((Tsv-Clean $it.audio_artist)); [void]$rowVals.Add((Tsv-Clean $it.audio_album)); [void]$rowVals.Add((Tsv-Clean $it.audio_tracknumber)); [void]$rowVals.Add((Tsv-Clean $it.audio_title)); [void]$rowVals.Add((Tsv-Clean $it.audio_composer)); [void]$rowVals.Add((Tsv-Clean $it.audio_lyricist))
             [void]$rowVals.Add((Tsv-Clean $it.yt_ready_mode)); [void]$rowVals.Add((Tsv-Clean $it.yt_progressive)); [void]$rowVals.Add((Tsv-Clean $it.yt_cfr)); [void]$rowVals.Add((Tsv-Clean $it.yt_audio_48k))
         } else {
             [void]$rowVals.Add((Tsv-Clean $it.resolution)); [void]$rowVals.Add((Tsv-Clean $it.fps)); [void]$rowVals.Add((Tsv-Clean $it.v_codec)); [void]$rowVals.Add((Tsv-Clean $it.v_bitrate_kbps)); [void]$rowVals.Add((Tsv-Clean $it.color_space)); [void]$rowVals.Add((Tsv-Clean $it.hdr_mode))
@@ -1519,6 +1712,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
             if ($showAudioCheckCols) {
                 [void]$rowVals.Add((Tsv-Clean $it.replay_gain_display)); [void]$rowVals.Add((Tsv-Clean $it.measured_db)); [void]$rowVals.Add((Tsv-Clean $it.peak_db)); [void]$rowVals.Add((Tsv-Clean $it.gain_db))
             }
+            [void]$rowVals.Add((Tsv-Clean $it.audio_artist)); [void]$rowVals.Add((Tsv-Clean $it.audio_album)); [void]$rowVals.Add((Tsv-Clean $it.audio_tracknumber)); [void]$rowVals.Add((Tsv-Clean $it.audio_title)); [void]$rowVals.Add((Tsv-Clean $it.audio_composer)); [void]$rowVals.Add((Tsv-Clean $it.audio_lyricist))
             [void]$rowVals.Add((Tsv-Clean $it.yt_ready_mode)); [void]$rowVals.Add((Tsv-Clean $it.yt_progressive)); [void]$rowVals.Add((Tsv-Clean $it.yt_cfr)); [void]$rowVals.Add((Tsv-Clean $it.yt_audio_48k))
         }
         [void]$rowVals.Add((Tsv-Clean $it.camera_model)); [void]$rowVals.Add((Tsv-Clean $it.edit_software))
@@ -1533,7 +1727,6 @@ $bParts = [System.Collections.Generic.List[string]]::new()
     $gsheetBtnCls = if ($gsheetCfg.Enabled) { "export-link" } else { "export-link is-disabled" }
     $gsheetBtnTip = if ($gsheetCfg.Enabled) { T "Send filtered rows to Google Sheet" } else { $gsheetNotConfiguredMsg }
     $elapsedSecDisplay = [Math]::Round($globalSw.Elapsed.TotalSeconds, 2)
-
 
     $perFileSec = if ($total -gt 0) { $globalSw.Elapsed.TotalSeconds / [double]$total } else { 0.0 }
     $perFileSecDisplay = $perFileSec.ToString("0.000", [System.Globalization.CultureInfo]::InvariantCulture)
@@ -1634,10 +1827,11 @@ $bParts = [System.Collections.Generic.List[string]]::new()
         "<span class='meta-pair'><span class='meta-badge meta-badge-workers is-lit'>workers</span><span class='meta-badge-val'>$Workers</span></span>" +
         "</div>" +
         "<div class='meta-row4'>" +
-        $mpStatusPill + $fpStatusPill + $fmStatusPill + $etStatusPill + $itStatusPill +
-        "</div>"
+            $mpStatusPill + $fpStatusPill + $fmStatusPill + $etStatusPill + $itStatusPill +
+            "</div>" +
+            "<span class='meta-badge meta-badge-sha256$mbLitClass'>musicbrainz</span>"
 
-    $kindOptionsSb = [System.Text.StringBuilder]::new()
+        $kindOptionsSb = [System.Text.StringBuilder]::new()
     [void]$kindOptionsSb.AppendLine("<option value=''>$(Html-Enc (T 'ALL KIND')) ($total)</option>")
     foreach ($kEntry in ($kindCounts.GetEnumerator() | Sort-Object -Property @{ Expression = { [int]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Key }; Descending = $false })) {
         $kKey = [string]$kEntry.Key
@@ -1727,6 +1921,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
         "KV_FULL_PATH"          = (T "Full Path")
         "KV_SYNC_STATUS"        = $colSyncStatus
         "KV_CAND_PAIR"          = (T "Candidate Created / Modified")
+        "KV_MB_RELEASE"         = $colMbRelease
         "KV_TAG_SHOOT"          = (T "Tag Shooting")
         "KV_TAG_PAIR"           = (T "Tag Created / Modified")
         "KV_NAME_PAIR"          = (T "File Name Created / Modified")
@@ -1742,14 +1937,15 @@ $bParts = [System.Collections.Generic.List[string]]::new()
     $jsFullTsvB64       = [Convert]::ToBase64String($utf8NoBom.GetBytes($fullTsvContent))
     $docTitleStamp      = Get-Date -Format "yyyy-MM-dd_HHmmss"
 
-    $audioGroupColspan = if ($showAudioCheckCols) { 7 } else { 3 }
+    $audioGroupColspan = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
 
     $bridgePort = 0
     $bridgeToken = ""
     $bridgeJob = $null
-    $jsEnablePreview = if ($Preview.IsPresent) { "true" } else { "false" }
+    $previewEnabled = (-not $NoPreview.IsPresent)
+    $jsEnablePreview = if ($previewEnabled) { "true" } else { "false" }
 
-    if ($Preview.IsPresent) {
+    if ($previewEnabled) {
         $tcpProbe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
         $tcpProbe.Start()
         $bridgePort = ([System.Net.IPEndPoint]$tcpProbe.LocalEndpoint).Port
@@ -1758,7 +1954,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
         $bridgeJob = Start-LocalBridgeJob -AllowedRoot $resolvedTarget -Port $bridgePort -Token $bridgeToken -EnablePreview $true
     }
 
-    $previewStageHtml = if ($Preview.IsPresent) {
+    $previewStageHtml = if ($previewEnabled) {
 @"
       <div class="live-preview-status" id="livePreviewStatus">$(Html-Enc (T "No file selected yet."))</div>
       <div class="live-preview-stage" id="livePreviewStage"></div>
@@ -1768,11 +1964,7 @@ $bParts = [System.Collections.Generic.List[string]]::new()
     }
 
     $jsHelperMismatchBool = if ($majorMismatch) { "true" } else { "false" }
-    $jsHelperMismatchMsg = if ($majorMismatch -and -not [string]::IsNullOrWhiteSpace($mismatchMsg)) {
-        $mismatchMsg | ConvertTo-Json -Compress
-    } else {
-        $mismatchMsg | ConvertTo-Json -Compress
-    }
+    $jsHelperMismatchMsg = $mismatchMsg | ConvertTo-Json -Compress
     $jsGsEnabled          = if ($gsheetCfg.Enabled) { "true" } else { "false" }
     $jsGsWebAppUrl        = $gsheetCfg.WebAppUrl | ConvertTo-Json -Compress
     $jsGsSpreadsheetId    = $gsheetCfg.SpreadsheetId | ConvertTo-Json -Compress
@@ -1783,6 +1975,13 @@ $bParts = [System.Collections.Generic.List[string]]::new()
     $jsHoverDelayMs       = [int]$HoverDelayMs
     $jsBridgePort         = [int]$bridgePort
     $jsBridgeTokenLiteral = $bridgeToken | ConvertTo-Json -Compress
+
+    $ageTop5Json = "[]"
+    $userBirthYearJson = if ($script:UserCfg -and $script:UserCfg.HasBirthYear) {
+        [string][int]$script:UserCfg.BirthYear
+    } else {
+        "null"
+    }
 
     $sb = [System.Text.StringBuilder]::new([Math]::Max(65536, $total * 2400))
     [void]$sb.AppendLine(@"
@@ -1897,6 +2096,15 @@ $kindOptionsHtml    </select>
     </select>
     <span class="select-count-pill" id="flagSelectCount">$total</span>
   </div>
+  <div class="select-cluster">
+    <select id="badgeSelect" aria-label="Badge filter">
+      <option value="">$(Html-Enc (T "ALL")) BADGES ($total)</option>
+    </select>
+    <span class="select-count-pill" id="badgeSelectCount">$total</span>
+  </div>
+  <div class="select-cluster query-search-cluster">
+    <input type="search" id="querySearchInput" placeholder="Query (filename / badge / artist / composer)" autocomplete="off" aria-label="Query text search" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;min-width:220px;">
+  </div>
 
   <button type="button" class="clear-query-btn" id="clearFilterBtn">$(Html-Enc $lblClearFilter)</button>
 </div>
@@ -1925,7 +2133,8 @@ $kindOptionsHtml    </select>
       <th class="sticky-col c-fn" title="$(Html-Enc $resolvedTarget)">$(Html-Enc $resolvedTarget)</th>
       <th class="sticky-col c-st"></th>
       <th class="grp-accent-red" colspan="2">$(Html-Enc $grpResolvedDate)</th>
-      <th class="grp-accent-orange" colspan="2">$(Html-Enc $grpEmbeddedTag)</th>
+      <th class="grp-accent-red-orange" colspan="1">$(Html-Enc $grpMusicBrainz)</th>
+      <th class="grp-accent-orange" colspan="3">$(Html-Enc $grpEmbeddedTag)</th>
       <th class="grp-accent-yellow" colspan="2">$(Html-Enc $grpNameParsed)</th>
       <th class="grp-accent-green" colspan="2">$(Html-Enc $grpFileSystem)</th>
       <th class="grp-accent-blue dash-only" colspan="4">$(Html-Enc $grpGeneral)</th>
@@ -1939,6 +2148,8 @@ $kindOptionsHtml    </select>
       <th class="sticky-col c-st">$(Html-Enc $colSyncStatus)</th>
       <th>$(Html-Enc $colCreated)</th>
       <th>$(Html-Enc $colModified)</th>
+      <th>$(Html-Enc $colReleased)</th>
+      <th>$(Html-Enc $colMbRelease)</th>
       <th>$(Html-Enc $colCaptured)</th>
       <th>$(Html-Enc $colCreated)</th>
       <th>$(Html-Enc $colCreated)</th>
@@ -1968,6 +2179,12 @@ $kindOptionsHtml    </select>
 "@)
     }
     [void]$sb.AppendLine(@"
+      <th class="dash-only">$(Html-Enc $colAudioArtist)</th>
+      <th class="dash-only">$(Html-Enc $colAudioAlbum)</th>
+      <th class="dash-only">$(Html-Enc $colAudioTrackNo)</th>
+      <th class="dash-only">$(Html-Enc $colAudioTitle)</th>
+      <th class="dash-only">$(Html-Enc $colAudioComposer)</th>
+      <th class="dash-only">$(Html-Enc $colAudioLyricist)</th>
       <th class="dash-only">$(Html-Enc $colProfileTier)</th>
       <th class="dash-only">$(Html-Enc $colProgressive)</th>
       <th class="dash-only">$(Html-Enc $colCfr)</th>
@@ -1996,6 +2213,7 @@ $kindOptionsHtml    </select>
 
         $pCreateHtml = Format-ResolvedDateCell $it.prime_candidate_created  "dt-match-created"  $syncUp "created"
         $pModHtml    = Format-ResolvedDateCell $it.prime_candidate_modified "dt-match-modified" $syncUp "modified"
+        $mbRelHtml   = Format-ResolvedDateCell $it.mb_first_release_date "dt-match-created" $syncUp "created"
         $tShootHtml  = Format-DateCompareCell $it.tag_shooting_dt $it.prime_candidate_created  "dt-match-created"  $syncUp "created"
         $tCreateHtml = Format-DateCompareCell $it.tag_create_dt   $it.prime_candidate_created  "dt-match-created"  $syncUp "created"
         $eCreateHtml = Format-NameParsedCell  $it.ext_create_dt   $it.prime_candidate_created  "dt-match-created"  $syncUp "created"
@@ -2003,16 +2221,20 @@ $kindOptionsHtml    </select>
         $eModHtml    = Format-NameParsedCell  $it.ext_modify_dt   $it.prime_candidate_modified "dt-match-modified" $syncUp "modified"
         $fModHtml    = Format-DateCompareCell $it.fs_modified_dt  $it.prime_candidate_modified "dt-match-modified" $syncUp "modified"
 
+
         $badgesArr = $it.badges
         $dataBadges = ""
         if ($null -ne $badgesArr -and $badgesArr.Count -gt 0) {
-            $codeList = [System.Collections.Generic.List[string]]::new($badgesArr.Count)
+            $badgeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $hiddenBadgeSet = @("cp", "chrono-pulse", "mediapulse")
             foreach ($b in $badgesArr) {
-                if ($null -ne $b -and -not [string]::IsNullOrWhiteSpace([string]$b.Code)) {
-                    [void]$codeList.Add(([string]$b.Code).ToLowerInvariant())
-                }
+                if ($null -eq $b) { continue }
+                $codeNorm = ([string]$b.Code).Trim().ToLowerInvariant()
+                if ([string]::IsNullOrWhiteSpace($codeNorm)) { continue }
+                if ($hiddenBadgeSet -contains $codeNorm) { continue }
+                [void]$badgeSet.Add($codeNorm)
             }
-            $dataBadges = $codeList -join ","
+            $dataBadges = (($badgeSet | Sort-Object) -join ",")
         }
         $gpsAttr = if ($it.has_gps) { "1" } else { "0" }
 
@@ -2033,6 +2255,7 @@ $kindOptionsHtml    </select>
         [void]$sb.Append("<td class='sticky-col c-st'>").Append($syncBadge).AppendLine("</td>")
         [void]$sb.Append("<td>").Append($pCreateHtml).AppendLine("</td>")
         [void]$sb.Append("<td>").Append($pModHtml).AppendLine("</td>")
+        [void]$sb.Append("<td>").Append($mbRelHtml).AppendLine("</td>")
         [void]$sb.Append("<td>").Append($tShootHtml).AppendLine("</td>")
         [void]$sb.Append("<td>").Append($tCreateHtml).AppendLine("</td>")
         [void]$sb.Append("<td>").Append($eCreateHtml).AppendLine("</td>")
@@ -2054,6 +2277,7 @@ $kindOptionsHtml    </select>
             if ($showAudioCheckCols) {
                 for ($i = 0; $i -lt 4; $i++) { [void]$sb.AppendLine("<td class='dash-only'></td>") }
             }
+            for ($i = 0; $i -lt 6; $i++) { [void]$sb.AppendLine("<td class='dash-only'></td>") }
             for ($i = 0; $i -lt 4; $i++) { [void]$sb.AppendLine("<td class='dash-only'></td>") }
         } elseif ($isAudioOnlyRes) {
             [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.resolution)).AppendLine("</td>")
@@ -2067,6 +2291,12 @@ $kindOptionsHtml    </select>
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioDbCell $it.peak_db $it.audio_flag)).AppendLine("</td>")
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-GainAdjustCell $it.gain_db)).AppendLine("</td>")
             }
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_artist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_album)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_tracknumber)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_title)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_composer)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_lyricist)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_progressive)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_cfr)).AppendLine("</td>")
@@ -2087,6 +2317,12 @@ $kindOptionsHtml    </select>
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioDbCell $it.peak_db $it.audio_flag)).AppendLine("</td>")
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-GainAdjustCell $it.gain_db)).AppendLine("</td>")
             }
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_artist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_album)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_tracknumber)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_title)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_composer)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_lyricist)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_progressive)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_cfr)).AppendLine("</td>")
@@ -2120,7 +2356,7 @@ $kindOptionsHtml    </select>
   <span class="detail-pin-tag" id="detailPinTag" style="display:none;">$(Html-Enc (T "PINNED"))</span>
 "@)
 
-    if ($Preview.IsPresent) {
+    if ($previewEnabled) {
         [void]$sb.AppendLine(@"
   <div class="live-preview-box" id="livePreviewBox">
     <div class="live-preview-head">
@@ -2179,6 +2415,8 @@ $previewStageHtml
   var I18N = $jsI18nMap;
   var HELPER_PS1_MAJOR_MISMATCH = $jsHelperMismatchBool;
   var HELPER_MISMATCH_MSG = $jsHelperMismatchMsg;
+  var AGE_TOP5_DATA = __AGE_TOP5_JSON__;
+  var USER_BIRTH_YEAR_DATA = __USER_BIRTH_YEAR_JSON__;
   var GSHEET_CFG = {
     enabled: $jsGsEnabled,
     webAppUrl: $jsGsWebAppUrl,
@@ -2243,29 +2481,68 @@ $previewStageHtml
   var RAW_HELPER_JSON_TEXT = decodeBase64Utf8(RAW_HELPER_JSON_B64);
   var FULL_TSV_TEXT = decodeBase64Utf8(FULL_TSV_B64);
 
+  var THEME_STORAGE_KEY = "chrono_pulse_theme_pref";
+
   function getSystemDark() {
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   }
+
+  function readSavedThemePref() {
+    try {
+      var saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "Light" || saved === "Dark" || saved === "Auto") return saved;
+    } catch (e) {}
+    return null;
+  }
+
+  function saveThemePref(pref) {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+    } catch (e) {}
+  }
+
   function applyTheme(pref) {
-    var dark = (pref === "Dark") ? true : (pref === "Light") ? false : getSystemDark();
+    var normalized = (pref === "Dark" || pref === "Light" || pref === "Auto") ? pref : "Auto";
+    var dark = (normalized === "Dark") ? true : (normalized === "Light") ? false : getSystemDark();
+
     html.setAttribute("data-theme", dark ? "dark" : "light");
-    html.setAttribute("data-theme-pref", pref);
-    var btns = document.querySelectorAll("#themeBtns button");
+    html.setAttribute("data-theme-pref", normalized);
+    saveThemePref(normalized);
+
+    var btns = document.querySelectorAll("#themeBtns button[data-t]");
     for (var i = 0; i < btns.length; i++) {
-      btns[i].classList.toggle("active", btns[i].getAttribute("data-t") === pref);
+      var isActive = btns[i].getAttribute("data-t") === normalized;
+      btns[i].classList.toggle("active", isActive);
+      btns[i].setAttribute("aria-pressed", isActive ? "true" : "false");
     }
     syncStickyOffsets();
   }
-  document.getElementById("themeBtns").addEventListener("click", function (ev) {
-    var b = ev.target.closest("button[data-t]");
-    if (b) applyTheme(b.getAttribute("data-t"));
-  });
-  if (window.matchMedia) {
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
-      if (html.getAttribute("data-theme-pref") === "Auto") applyTheme("Auto");
+
+  var themeBtnsEl = document.getElementById("themeBtns");
+  if (themeBtnsEl) {
+    themeBtnsEl.addEventListener("click", function (ev) {
+      var b = ev.target.closest("button[data-t]");
+      if (!b) return;
+      ev.preventDefault();
+      applyTheme(b.getAttribute("data-t"));
     });
   }
-  applyTheme(html.getAttribute("data-theme-pref") || "Auto");
+
+  if (window.matchMedia) {
+    var darkMq = window.matchMedia("(prefers-color-scheme: dark)");
+    var onSystemThemeChange = function () {
+      if ((html.getAttribute("data-theme-pref") || "Auto") === "Auto") {
+        applyTheme("Auto");
+      }
+    };
+    if (typeof darkMq.addEventListener === "function") {
+      darkMq.addEventListener("change", onSystemThemeChange);
+    } else if (typeof darkMq.addListener === "function") {
+      darkMq.addListener(onSystemThemeChange);
+    }
+  }
+
+  applyTheme(readSavedThemePref() || html.getAttribute("data-theme-pref") || "Auto");
 
   function applyViewMode(mode) {
     var m = (String(mode || "").toLowerCase() === "sync") ? "sync" : "dashboard";
@@ -2434,18 +2711,20 @@ $previewStageHtml
 
     var pCreateTxt = cells[2] ? normalizeText(cells[2].textContent) : "";
     var pModTxt    = cells[3] ? normalizeText(cells[3].textContent) : "";
-    var tShootTxt  = cells[4] ? normalizeText(cells[4].textContent) : "";
-    var tCreateTxt = cells[5] ? normalizeText(cells[5].textContent) : "";
-    var eCreateTxt = cells[6] ? normalizeText(cells[6].textContent) : "";
-    var eModTxt    = cells[7] ? normalizeText(cells[7].textContent) : "";
-    var fCreateTxt = cells[8] ? normalizeText(cells[8].textContent) : "";
-    var fModTxt    = cells[9] ? normalizeText(cells[9].textContent) : "";
+    var mbRelTxt   = cells[4] ? normalizeText(cells[4].textContent) : "";
+    var RELEASED   = cells[5] ? normalizeText(cells[5].textContent) : "";
+    var tShootTxt  = cells[6] ? normalizeText(cells[6].textContent) : "";
+    var tCreateTxt = cells[7] ? normalizeText(cells[7].textContent) : "";
+    var eCreateTxt = cells[8] ? normalizeText(cells[8].textContent) : "";
+    var eModTxt    = cells[9] ? normalizeText(cells[9].textContent) : "";
+    var fCreateTxt = cells[10] ? normalizeText(cells[10].textContent) : "";
+    var fModTxt    = cells[11] ? normalizeText(cells[11].textContent) : "";
 
-    var typeFmtTxt = cells[10] ? normalizeText(cells[10].textContent) : "";
-    var sizeTxt    = cells[12] ? normalizeText(cells[12].textContent) : "";
-    var durTxt     = cells[13] ? normalizeText(cells[13].textContent) : "";
+    var typeFmtTxt = cells[12] ? normalizeText(cells[12].textContent) : "";
+    var sizeTxt    = cells[14] ? normalizeText(cells[14].textContent) : "";
+    var durTxt     = cells[15] ? normalizeText(cells[15].textContent) : "";
 
-    var dtRef = pCreateTxt || fModTxt || fCreateTxt || tShootTxt || eCreateTxt || "";
+    var dtRef = mbRelTxt || pCreateTxt || fModTxt || fCreateTxt || tShootTxt || eCreateTxt || "";
     var yr = "n/a";
     var ym = dtRef.match(/^(\d{4})/);
     if (ym) yr = ym[1];
@@ -2465,6 +2744,7 @@ $previewStageHtml
       year: yr,
       pCreate: pCreateTxt,
       pMod: pModTxt,
+      mbRelease: mbRelTxt,
       tShoot: tShootTxt,
       tCreate: tCreateTxt,
       eCreate: eCreateTxt,
@@ -2476,6 +2756,35 @@ $previewStageHtml
       duration: durTxt
     });
   });
+
+  (function populateBadgeSelect() {
+    var badgeSelect = document.getElementById("badgeSelect");
+    if (!badgeSelect) return;
+    var badgeCounts = Object.create(null);
+    for (var i = 0; i < allRowEntries.length; i++) {
+      var raw = (allRowEntries[i].badgesCsv || "").trim();
+      if (!raw) continue;
+      var parts = raw.split(",");
+      var seenInRow = Object.create(null);
+      for (var j = 0; j < parts.length; j++) {
+        var k = parts[j].trim().toLowerCase();
+        if (!k || seenInRow[k]) continue;
+        seenInRow[k] = true;
+        badgeCounts[k] = (badgeCounts[k] || 0) + 1;
+      }
+    }
+    var keys = Object.keys(badgeCounts).sort(function (a, b) {
+      if (badgeCounts[b] !== badgeCounts[a]) return badgeCounts[b] - badgeCounts[a];
+      return a.localeCompare(b);
+    });
+    for (var m = 0; m < keys.length; m++) {
+      var code = keys[m];
+      var opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = code + " (" + badgeCounts[code] + ")";
+      badgeSelect.appendChild(opt);
+    }
+  })();
 
   function renderTop5BarList(targetEl, countsObj, isChart) {
     if (!targetEl) return;
@@ -2504,10 +2813,14 @@ $previewStageHtml
   }
 
   function renderChartPanels() {
+    var badgeEl = document.getElementById("badgeSelect");
+    var queryEl = document.getElementById("querySearchInput");
     var hasFilter = !!(
       document.getElementById("syncSelect").value ||
       document.getElementById("kindSelect").value ||
-      document.getElementById("flagSelect").value
+      document.getElementById("flagSelect").value ||
+      (badgeEl && badgeEl.value) ||
+      (queryEl && queryEl.value.trim())
     );
     var tagTxt = hasFilter ? t("Active filter") : t("ALL");
     var rTag = document.getElementById("relicsQueryTag");
@@ -2610,6 +2923,11 @@ $previewStageHtml
     var syncVal = (document.getElementById("syncSelect").value || "").toUpperCase();
     var kindVal = (document.getElementById("kindSelect").value || "").toLowerCase();
     var flagVal = (document.getElementById("flagSelect").value || "").toLowerCase();
+    var badgeEl = document.getElementById("badgeSelect");
+    var badgeVal = badgeEl ? (badgeEl.value || "").trim().toLowerCase() : "";
+    var queryEl = document.getElementById("querySearchInput");
+    var queryRaw = queryEl ? (queryEl.value || "").trim().toLowerCase() : "";
+    var queryTerms = queryRaw ? queryRaw.split(/\s+/) : [];
 
     filteredRowEntries = [];
     RELIC_COUNTS_SHOWN = {};
@@ -2627,7 +2945,31 @@ $previewStageHtml
         matchFlag = (e.kind === "audio" || e.badgesCsv.indexOf("audio") !== -1);
       }
 
-      if (matchSync && matchKind && matchFlag) {
+      var matchBadge = true;
+      if (badgeVal) {
+        var rowBadges = (e.badgesCsv || "").split(",").map(function (s) { return s.trim().toLowerCase(); });
+        matchBadge = rowBadges.indexOf(badgeVal) !== -1;
+      }
+
+      var matchQuery = true;
+      if (queryTerms.length > 0) {
+        var haystack = [
+          e.fileName || "",
+          e.fullPath || "",
+          e.badgesCsv || "",
+          e.typeFmt || "",
+          e.mbRelease || "",
+          e.tr ? (e.tr.textContent || "") : ""
+        ].join(" ").toLowerCase();
+        for (var q = 0; q < queryTerms.length; q++) {
+          if (haystack.indexOf(queryTerms[q]) === -1) {
+            matchQuery = false;
+            break;
+          }
+        }
+      }
+
+      if (matchSync && matchKind && matchFlag && matchBadge && matchQuery) {
         filteredRowEntries.push(e);
         RELIC_COUNTS_SHOWN[e.relic] = (RELIC_COUNTS_SHOWN[e.relic] || 0) + 1;
       }
@@ -2647,9 +2989,11 @@ $previewStageHtml
     var sc = document.getElementById("syncSelectCount");
     var kc = document.getElementById("kindSelectCount");
     var fc = document.getElementById("flagSelectCount");
+    var bc = document.getElementById("badgeSelectCount");
     if (sc) sc.textContent = filteredRowEntries.length;
     if (kc) kc.textContent = filteredRowEntries.length;
     if (fc) fc.textContent = filteredRowEntries.length;
+    if (bc) bc.textContent = filteredRowEntries.length;
 
     scriptLocked = false;
     updateShownGaugeCard(shownNow, filteredRowEntries.length);
@@ -2659,14 +3003,30 @@ $previewStageHtml
     syncStickyOffsets();
   }
 
+  var queryDebounceTimer = null;
   document.getElementById("syncSelect").addEventListener("change", applyFilters);
   document.getElementById("kindSelect").addEventListener("change", applyFilters);
   document.getElementById("flagSelect").addEventListener("change", applyFilters);
+  document.getElementById("badgeSelect").addEventListener("change", applyFilters);
+  document.getElementById("querySearchInput").addEventListener("input", function () {
+    clearTimeout(queryDebounceTimer);
+    queryDebounceTimer = setTimeout(applyFilters, 80);
+  });
+  document.getElementById("querySearchInput").addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      this.value = "";
+      applyFilters();
+    }
+  });
 
   document.getElementById("clearFilterBtn").addEventListener("click", function () {
     document.getElementById("syncSelect").value = "";
     document.getElementById("kindSelect").value = "";
     document.getElementById("flagSelect").value = "";
+    var badgeEl = document.getElementById("badgeSelect");
+    var queryEl = document.getElementById("querySearchInput");
+    if (badgeEl) badgeEl.value = "";
+    if (queryEl) queryEl.value = "";
     currentShownLimit = INITIAL_SHOWN_LIMIT;
     applyFilters();
   });
@@ -2754,6 +3114,7 @@ $previewStageHtml
             sync_status: e.sync,
             created: e.pCreate,
             modified: e.pMod,
+            mb_release_date: e.mbRelease,
             kind: e.kind
           };
         })
@@ -2857,6 +3218,11 @@ $previewStageHtml
       getStrPath(meta, ["tag_create_dt"]),
       entry.tCreate
     ]);
+    var mbRelease = pickFirstNonEmpty([
+      entry.mbRelease,
+      getStrPath(meta, ["musicbrainz",
+      "first_release_date"])
+    ]);
     var tagMod = pickFirstNonEmpty([
       getStrPath(meta, ["tag", "modify_dt"]),
       getStrPath(meta, ["tag", "modified_dt"]),
@@ -2928,6 +3294,19 @@ $previewStageHtml
         outLabel: candMod ? "CAND-M" : "n/a",
         outStrong: shouldHighlightModified(candMod, false),
         outReason: candMod ? ("Resolved Modified (" + modifiedSource + ")") : "No candidate modified timestamp"
+      },
+      {
+        key: "mb",
+        label: "RELEASED",
+        isName: false,
+        inDt: mbRelease,
+        inLabel: mbRelease ? "MB-REL" : "n/a",
+        inStrong: !!(mbRelease && candCreate && mbRelease === candCreate),
+        inReason: mbRelease ? ("MusicBrainz Release (Adopted): " + mbRelease) : "No MusicBrainz release date",
+        outDt: mbRelease,
+        outLabel: mbRelease ? "MB-REL" : "n/a",
+        outStrong: !!(mbRelease && candMod && mbRelease === candMod),
+        outReason: mbRelease ? ("MusicBrainz Release (Adopted): " + mbRelease) : "No MusicBrainz release date"
       },
       {
         key: "tag",
@@ -3002,7 +3381,7 @@ $previewStageHtml
 
     var confidenceTier = "low";
     var confidenceLabel = "LOW";
-    if (syncStatus === "LOCKED" && (tagShoot || tagCreate)) {
+    if (mbRelease || (syncStatus === "LOCKED" && (tagShoot || tagCreate))) {
       confidenceTier = "high";
       confidenceLabel = "HIGH";
     } else if (syncStatus === "LOCKED" || tagShoot || tagCreate) {
@@ -3141,6 +3520,7 @@ $previewStageHtml
     }).join("");
 
     var candPair = (entry.pCreate || "n/a") + " / " + (entry.pMod || "n/a");
+    var mbRelVal = entry.mbRelease || getStrPath(meta, ["musicbrainz", "first_release_date"]) || "n/a";
     var tagPair  = (entry.tCreate || "n/a") + " / " + (entry.tMod || "n/a");
     var namePair = (entry.eCreate || "n/a") + " / " + (entry.eMod || "n/a");
     var fsPair   = (entry.fCreate || "n/a") + " / " + (entry.fMod || "n/a");
@@ -3158,6 +3538,7 @@ $previewStageHtml
       [t("KV_FULL_PATH"), entry.fullPath],
       [t("KV_SYNC_STATUS"), entry.sync],
       [t("KV_CAND_PAIR"), candPair],
+      [t("KV_MB_RELEASE"), mbRelVal],
       [t("KV_TAG_SHOOT"), entry.tShoot || "n/a"],
       [t("KV_TAG_PAIR"), tagPair],
       [t("KV_NAME_PAIR"), namePair],
@@ -3211,55 +3592,79 @@ $previewStageHtml
     return base + endpoint + "?token=" + encodeURIComponent(BRIDGE_CFG.token || "") + "&path=" + encodeURIComponent(filePath || "");
   }
 
+  function clearLivePreviewMedia() {
+    if (!livePreviewStage) return;
+    var mediaEls = livePreviewStage.querySelectorAll("audio, video");
+    for (var i = 0; i < mediaEls.length; i++) {
+      try {
+        mediaEls[i].pause();
+        mediaEls[i].removeAttribute("src");
+        mediaEls[i].load();
+      } catch (e) {}
+    }
+    livePreviewStage.innerHTML = "";
+  }
+
   function renderLivePreviewMedia(entry) {
     if (!BRIDGE_CFG.enabled || !livePreviewBox || !livePreviewStage) return;
+    clearLivePreviewMedia();
+
     var fp = entry ? entry.fullPath : "";
     if (!fp) {
       if (livePreviewStatus) livePreviewStatus.textContent = t("NO_FILE_PATH");
-      livePreviewStage.innerHTML = "";
       return;
     }
+
     var ext = (fp.split(".").pop() || "").toLowerCase();
     var url = buildBridgeUrl("/preview", fp);
     if (livePreviewStatus) livePreviewStatus.textContent = t("SOURCE_PREFIX") + ": " + fp;
 
-    if (["jpg", "jpeg", "png", "gif", "webp", "bmp"].indexOf(ext) !== -1) {
-      livePreviewStage.innerHTML = "<img class='live-preview-img' src='" + escHtml(url) + "' alt='Preview'>";
-    } else if (["mp4", "m4v", "mov", "webm"].indexOf(ext) !== -1) {
-      livePreviewStage.innerHTML = "<video class='live-preview-media' controls preload='metadata' src='" + escHtml(url) + "'></video>";
-    } else if (["mp3", "m4a", "aac", "wav", "ogg", "flac"].indexOf(ext) !== -1) {
-      livePreviewStage.innerHTML = "<audio class='live-preview-audio' controls preload='metadata' src='" + escHtml(url) + "'></audio>";
-    } else if (ext === "pdf") {
-      livePreviewStage.innerHTML = "<iframe class='live-preview-pdf' src='" + escHtml(url) + "'></iframe>";
-    } else {
-      livePreviewStage.innerHTML = "<div class='live-preview-thumb-caption'>" + escHtml(t("PREVIEW_UNAVAILABLE")) + " ." + escHtml(ext || "file") + ".</div>";
+    function attachLoadError(el) {
+      if (!el) return;
+      el.addEventListener("error", function () {
+        if (livePreviewStage.querySelector(".live-preview-thumb-caption")) return;
+        var code = (el.error && el.error.code) ? el.error.code : 0;
+        var cap = document.createElement("div");
+        cap.className = "live-preview-thumb-caption";
+        cap.textContent = "Preview load failed (code=" + code + ").";
+        livePreviewStage.appendChild(cap);
+      }, { once: true });
     }
-  }
 
-  if (liveExplorerSelectBtn) {
-    liveExplorerSelectBtn.addEventListener("click", function () {
-      var entry = (selectedRowIndex >= 0 && allRowEntries[selectedRowIndex]) ? allRowEntries[selectedRowIndex] : null;
-      if (!entry || !entry.fullPath) {
-        showStatusBanner(t("SELECT_ROW_FIRST"), "error", 3000);
-        return;
-      }
-      var selUrl = buildBridgeUrl("/select", entry.fullPath);
-      if (!selUrl) {
-        showStatusBanner(t("BRIDGE_DISABLED"), "error", 3500);
-        return;
-      }
-      fetch(selUrl)
-        .then(function (r) {
-          if (!r.ok) throw new Error("HTTP " + r.status);
-          return r.json();
-        })
-        .then(function () {
-          showStatusBanner(t("SELECTED_IN_EXPLORER") + ": " + entry.fileName, "success", 3000);
-        })
-        .catch(function (err) {
-          showStatusBanner(t("EXPLORER_SELECT_FAIL") + ": " + (err && err.message ? err.message : String(err)), "error", 4000);
-        });
-    });
+    if (["jpg", "jpeg", "png", "gif", "webp", "bmp"].indexOf(ext) !== -1) {
+      var img = document.createElement("img");
+      img.className = "live-preview-img";
+      img.alt = "Preview";
+      attachLoadError(img);
+      img.src = url;
+      livePreviewStage.appendChild(img);
+    } else if (["mp4", "m4v", "mov", "webm"].indexOf(ext) !== -1) {
+      var vid = document.createElement("video");
+      vid.className = "live-preview-media";
+      vid.controls = true;
+      vid.preload = "metadata";
+      attachLoadError(vid);
+      vid.src = url;
+      livePreviewStage.appendChild(vid);
+    } else if (["mp3", "m4a", "aac", "wav", "ogg", "flac"].indexOf(ext) !== -1) {
+      var aud = document.createElement("audio");
+      aud.className = "live-preview-audio";
+      aud.controls = true;
+      aud.preload = "metadata";
+      attachLoadError(aud);
+      aud.src = url;
+      livePreviewStage.appendChild(aud);
+    } else if (ext === "pdf") {
+      var iframe = document.createElement("iframe");
+      iframe.className = "live-preview-pdf";
+      iframe.src = url;
+      livePreviewStage.appendChild(iframe);
+    } else {
+      var cap = document.createElement("div");
+      cap.className = "live-preview-thumb-caption";
+      cap.textContent = t("PREVIEW_UNAVAILABLE") + " ." + (ext || "file") + ".";
+      livePreviewStage.appendChild(cap);
+    }
   }
 
   if (liveClearFileBtn) {
@@ -3299,7 +3704,7 @@ $previewStageHtml
     if (pathEl) pathEl.textContent = entry.fullPath || "";
     if (pinTag) pinTag.style.display = (pinnedRowIndex === rowIdx) ? "inline-block" : "none";
 
-        if (BRIDGE_CFG.enabled) {
+    if (BRIDGE_CFG.enabled) {
       renderLivePreviewMedia(entry);
     }
     renderInspectorTimeline(entry);
@@ -3391,69 +3796,72 @@ $previewStageHtml
     syncLaneConnectors();
   });
 
-  function postStopBridgeSignal() {
+  var bridgePingTimer = null;
+
+  function sendBridgePing() {
     if (!BRIDGE_CFG.enabled || !BRIDGE_CFG.port) return;
-    var stopUrl = "http://127.0.0.1:" + BRIDGE_CFG.port + "/stop?token=" + encodeURIComponent(BRIDGE_CFG.token || "");
-    try {
-      if (navigator.sendBeacon) {
-        navigator.sendBeacon(stopUrl);
-      } else {
-        fetch(stopUrl, { method: "POST", mode: "no-cors", keepalive: true }).catch(function () {});
-      }
-    } catch (e) {}
+    var pingUrl = "http://127.0.0.1:" + BRIDGE_CFG.port + "/ping?token=" + encodeURIComponent(BRIDGE_CFG.token || "");
+    fetch(pingUrl, { method: "GET", mode: "cors", cache: "no-store", keepalive: true }).catch(function () {});
   }
-  window.addEventListener("pagehide", postStopBridgeSignal);
-  window.addEventListener("beforeunload", postStopBridgeSignal);
+
+  function startBridgeHeartbeat() {
+    if (!BRIDGE_CFG.enabled || !BRIDGE_CFG.port) return;
+    sendBridgePing();
+    if (bridgePingTimer) clearInterval(bridgePingTimer);
+    bridgePingTimer = setInterval(sendBridgePing, 5000);
+  }
+
+  startBridgeHeartbeat();
 
   // === STABLE_50_51_PANEL_SYNC ===
-    function syncStablePanelsRightEdge() {
-      var summaryPane = document.querySelector(".summary-pane");
-      var tbl = document.getElementById("mpTbl");
-      if (!summaryPane) return;
+  function syncStablePanelsRightEdge() {
+    var summaryPane = document.querySelector(".summary-pane");
+    var tbl = document.getElementById("mpTbl");
+    if (!summaryPane) return;
 
-      var leftPad = window.innerWidth <= 640 ? 8 : 14;
-      var maxViewportWidth = Math.max(280, document.documentElement.clientWidth - (leftPad * 2));
+    var leftPad = window.innerWidth <= 640 ? 8 : 14;
+    var maxViewportWidth = Math.max(280, document.documentElement.clientWidth - (leftPad * 2));
 
-      if (window.innerWidth > 820 && tbl) {
-        var subThs = tbl.querySelectorAll("thead tr.hdr-sub th");
-        if (subThs && subThs.length >= 6) {
-          var paneRect = summaryPane.getBoundingClientRect();
-          var capRect = subThs[4].getBoundingClientRect();
-          var creRect = subThs[5].getBoundingClientRect();
-          var targetRightX = (capRect.right + creRect.left) / 2;
-          var desiredWidth = Math.round(targetRightX - paneRect.left);
-          var minReasonable = 480;
-          if (desiredWidth >= minReasonable) {
-            var clampedTop5 = Math.min(desiredWidth, maxViewportWidth);
-            summaryPane.style.setProperty("--top5-align-width", clampedTop5 + "px");
-          }
+    if (window.innerWidth > 820 && tbl) {
+      var subThs = tbl.querySelectorAll("thead tr.hdr-sub th");
+      if (subThs && subThs.length >= 7) {
+        var paneRect = summaryPane.getBoundingClientRect();
+        var capRect = subThs[5].getBoundingClientRect();
+        var creRect = subThs[6].getBoundingClientRect();
+        var targetRightX = (capRect.right + creRect.left) / 2;
+        var desiredWidth = Math.round(targetRightX - paneRect.left);
+        var minReasonable = 480;
+        if (desiredWidth >= minReasonable) {
+          var clampedTop5 = Math.min(desiredWidth, maxViewportWidth);
+          summaryPane.style.setProperty("--top5-align-width", clampedTop5 + "px");
         }
-      } else {
-        summaryPane.style.removeProperty("--top5-align-width");
       }
-
-      var alignedWidth = Math.min(
-        Math.max(280, Math.round(summaryPane.getBoundingClientRect().width || maxViewportWidth)),
-        maxViewportWidth
-      );
-
-      var targets = document.querySelectorAll(".query-select-bar, .limit-msg-box, .status-msg-box");
-      targets.forEach(function (el) {
-        el.style.setProperty("--panel-right-align-width", alignedWidth + "px");
-      });
+    } else {
+      summaryPane.style.removeProperty("--top5-align-width");
     }
 
-    window.addEventListener("load", function () {
-      syncStablePanelsRightEdge();
-      setTimeout(syncStablePanelsRightEdge, 60);
+    var alignedWidth = Math.min(
+      Math.max(280, Math.round(summaryPane.getBoundingClientRect().width || maxViewportWidth)),
+      maxViewportWidth
+    );
+
+    var targets = document.querySelectorAll(".query-select-bar, .limit-msg-box, .status-msg-box");
+    targets.forEach(function (el) {
+      el.style.setProperty("--panel-right-align-width", alignedWidth + "px");
     });
-    window.addEventListener("resize", syncStablePanelsRightEdge);
+  }
 
-    applyFilters();
-    syncStickyOffsets();
-    if (HELPER_PS1_MAJOR_MISMATCH && HELPER_MISMATCH_MSG) {
-      showStatusBanner(HELPER_MISMATCH_MSG, "error", 0);
-    }
+  window.addEventListener("load", function () {
+    syncStablePanelsRightEdge();
+    setTimeout(syncStablePanelsRightEdge, 60);
+  });
+  window.addEventListener("resize", syncStablePanelsRightEdge);
+
+  applyFilters();
+  syncStickyOffsets();
+  if (HELPER_PS1_MAJOR_MISMATCH && HELPER_MISMATCH_MSG) {
+    showStatusBanner(HELPER_MISMATCH_MSG, "error", 0);
+  }
 })();
 </script>
 </body>
@@ -3461,32 +3869,36 @@ $previewStageHtml
 "@
 )
 
-    [System.IO.File]::WriteAllText($htmlPath, $sb.ToString(), $utf8NoBom)
+    $htmlFinal = $sb.ToString()
+    $htmlFinal = $htmlFinal.Replace("var AGE_TOP5_DATA = __AGE_TOP5_JSON__;", "var AGE_TOP5_DATA = $ageTop5Json;")
+    $htmlFinal = $htmlFinal.Replace("var USER_BIRTH_YEAR_DATA = __USER_BIRTH_YEAR_JSON__;", "var USER_BIRTH_YEAR_DATA = $userBirthYearJson;")
+
+    [System.IO.File]::WriteAllText($htmlPath, $htmlFinal, $utf8NoBom)
     Write-MpLog -Stage "WRITE_HTML" -Message "Wrote HTML '$htmlPath' ($total rows)" -Level "DEBUG"
 
     if ($Open.IsPresent -and (Test-Path -LiteralPath $htmlPath)) {
         Start-Process -FilePath $htmlPath | Out-Null
     }
 
-    if ((Assert-PreviewAllowed -Preview:$Preview) -and $null -ne $bridgeJob) {
+    if ($previewEnabled -and $null -ne $bridgeJob) {
         Wait-ForBridgeStopEnter -Job $bridgeJob
     }
 
     Write-MpLog -Stage "DONE" -Message "Completed in $($globalSw.Elapsed.TotalSeconds.ToString('0.00'))s"
-    } catch {
-        Write-MpLog -Stage "ERROR" -Message $_.Exception.Message -Level "ERROR"
-        throw
-    } finally {
-        if ($null -ne $zipJob) {
-            try { Stop-Job -Job $zipJob -ErrorAction SilentlyContinue } catch {}
-            try { Remove-Job -Job $zipJob -Force -ErrorAction SilentlyContinue } catch {}
-        }
-        if ($null -ne $bridgeJob) {
-            try { Stop-Job -Job $bridgeJob -ErrorAction SilentlyContinue } catch {}
-            try { Remove-Job -Job $bridgeJob -Force -ErrorAction SilentlyContinue } catch {}
-        }
-        if ($null -ne $prevConsoleOutEnc) {
-            try { [Console]::OutputEncoding = $prevConsoleOutEnc } catch {}
-        }
-        Flush-MpLog -OutFilePath $resolvedLogPath
+} catch {
+    Write-MpLog -Stage "ERROR" -Message $_.Exception.Message -Level "ERROR"
+    throw
+} finally {
+    if ($null -ne $zipJob) {
+        try { Stop-Job -Job $zipJob -ErrorAction SilentlyContinue } catch {}
+        try { Remove-Job -Job $zipJob -Force -ErrorAction SilentlyContinue } catch {}
     }
+    if ($null -ne $bridgeJob) {
+        try { Stop-Job -Job $bridgeJob -ErrorAction SilentlyContinue } catch {}
+        try { Remove-Job -Job $bridgeJob -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    if ($null -ne $prevConsoleOutEnc) {
+        try { [Console]::OutputEncoding = $prevConsoleOutEnc } catch {}
+    }
+    Flush-MpLog -OutFilePath $resolvedLogPath
+}

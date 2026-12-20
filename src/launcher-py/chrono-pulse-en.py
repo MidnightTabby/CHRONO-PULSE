@@ -18,7 +18,7 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "1.02.18.0"
+APP_VERSION = "1.02.63.0"
 PREFERRED_PS1_NAME = "chrono-pulse.ps1"
 DEFAULT_ICON_NAME = "cpulse.ico"
 
@@ -257,6 +257,7 @@ class PulseSimpleLauncher:
             "-Mode",
             mode,
             "-Open",
+            "-MusicBrainz",
         ]
 
         try:

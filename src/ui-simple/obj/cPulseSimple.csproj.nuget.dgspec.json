@@ -5,10 +5,10 @@
   },
   "projects": {
     "D:\\develop\\source\\repos\\C-PULSE\\src\\ui-simple\\cPulseSimple.csproj": {
-      "version": "1.2.15",
+      "version": "1.0.0",
       "restore": {
         "projectUniqueName": "D:\\develop\\source\\repos\\C-PULSE\\src\\ui-simple\\cPulseSimple.csproj",
-        "projectName": "CPulseSimple",
+        "projectName": "cPulseSimple",
         "projectPath": "D:\\develop\\source\\repos\\C-PULSE\\src\\ui-simple\\cPulseSimple.csproj",
         "packagesPath": "C:\\Users\\Bart\\.nuget\\packages\\",
         "outputPath": "D:\\develop\\source\\repos\\C-PULSE\\src\\ui-simple\\obj\\",

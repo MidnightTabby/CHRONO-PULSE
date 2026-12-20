@@ -6,10 +6,13 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -19,7 +22,7 @@ namespace CPulseMinimal
 {
     public sealed class MainForm : Form
     {
-        private const string AppVersion = "1.02.15.0";
+        private const string AppVersion = "1.02.66.0";
         private static string VersionDisplay => AppVersion;
 
         // Load ja.lang.json (or available *.lang.json) when present; fall back to uppercase English defaults when absent
@@ -97,6 +100,7 @@ namespace CPulseMinimal
         );
 
         private readonly Dictionary<string, string> _langDict;
+        private readonly MusicBrainzClient _mbClient;
 
         private readonly Panel _headerBrandBadge = new();
         private readonly Button _btnInitialise = new();
@@ -156,11 +160,16 @@ namespace CPulseMinimal
         private bool _batchRateCaptured;
         private double? _lastRemainingSec;
 
+        private CancellationTokenSource? _analyzeCts;
+
         public MainForm()
         {
             try
             {
                 _langDict = EnableLanguageFile ? LoadLanguageDictionary() : new Dictionary<string, string>(StringComparer.Ordinal);
+                _mbClient = new MusicBrainzClient(
+                    Path.Combine(AppContext.BaseDirectory, "mb_cache.json"),
+                    enableOnlineLookup: true);
 
                 Text = $"{Tr("C-PULSE")} — {Tr("SIMPLE")} V{Upper(VersionDisplay)}";
                 ClientSize = new Size(540, 488);
@@ -201,17 +210,13 @@ namespace CPulseMinimal
 
         private void SyncLogToFileIfEnabled()
         {
-            if (!_chkLogToFile.Checked)
-            {
-                return;
-            }
+            if (!_chkLogToFile.Checked) return;
 
             try
             {
                 string logPath = GetOrCreateLogFilePath();
                 lock (_fileLogLock)
                 {
-                    // Write in chronological order (oldest -> newest) so file reads top-to-bottom naturally
                     var linesToAppend = new List<string>();
                     for (int i = _logLines.Count - 1; i >= 0; i--)
                     {
@@ -230,7 +235,7 @@ namespace CPulseMinimal
             }
             catch
             {
-                // Ignore file logging I/O errors so UI flow is never interrupted
+                // Ignore file logging I/O errors
             }
         }
 
@@ -241,17 +246,11 @@ namespace CPulseMinimal
             {
                 string baseDir = AppContext.BaseDirectory;
                 string? langPath = FindLanguageFile(baseDir);
-                if (string.IsNullOrWhiteSpace(langPath) || !File.Exists(langPath))
-                {
-                    return result;
-                }
+                if (string.IsNullOrWhiteSpace(langPath) || !File.Exists(langPath)) return result;
 
                 string json = File.ReadAllText(langPath, Encoding.UTF8);
                 using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    return result;
-                }
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return result;
 
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
@@ -265,47 +264,31 @@ namespace CPulseMinimal
                     }
                 }
             }
-            catch
-            {
-                // Fallback to English defaults when file is missing or invalid
-            }
+            catch { }
             return result;
         }
 
         private static string? FindLanguageFile(string baseDir)
         {
             string preferred = Path.Combine(baseDir, "ja.lang.json");
-            if (File.Exists(preferred))
-            {
-                return preferred;
-            }
+            if (File.Exists(preferred)) return preferred;
 
             if (Directory.Exists(baseDir))
             {
                 string? directAny = Directory.EnumerateFiles(baseDir, "*.lang.json", SearchOption.TopDirectoryOnly)
                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
-                if (directAny is not null)
-                {
-                    return directAny;
-                }
+                if (directAny is not null) return directAny;
 
                 string? subAny = Directory.EnumerateFiles(baseDir, "*.lang.json", SearchOption.AllDirectories)
                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
-                if (subAny is not null)
-                {
-                    return subAny;
-                }
+                if (subAny is not null) return subAny;
             }
-
             return null;
         }
 
-        private static string Upper(string value)
-        {
-            return value.ToUpperInvariant();
-        }
+        private static string Upper(string value) => value.ToUpperInvariant();
 
         private string Tr(string key, params (string Token, string Value)[] replacements)
         {
@@ -313,10 +296,7 @@ namespace CPulseMinimal
                 ? mapped
                 : key;
 
-            if (replacements.Length == 0)
-            {
-                return template;
-            }
+            if (replacements.Length == 0) return template;
 
             var sb = new StringBuilder(template);
             foreach (var (token, value) in replacements)
@@ -333,15 +313,9 @@ namespace CPulseMinimal
                 using var key = Registry.CurrentUser.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
                 object? val = key?.GetValue("AppsUseLightTheme");
-                if (val is int intVal)
-                {
-                    return intVal == 0;
-                }
+                if (val is int intVal) return intVal == 0;
             }
-            catch
-            {
-                // Default to light if registry cannot be read
-            }
+            catch { }
             return false;
         }
 
@@ -415,23 +389,13 @@ namespace CPulseMinimal
 
         private static void StyleSecondaryActionButton(Button btn, bool enabled, ThemePalette p)
         {
-            if (enabled)
-            {
-                btn.BackColor = p.Surface;
-                btn.ForeColor = p.Text;
-                btn.FlatAppearance.BorderColor = p.Border;
-            }
-            else
-            {
-                btn.BackColor = p.Surface;
-                btn.ForeColor = p.Muted;
-                btn.FlatAppearance.BorderColor = p.Border;
-            }
+            btn.BackColor = p.Surface;
+            btn.ForeColor = enabled ? p.Text : p.Muted;
+            btn.FlatAppearance.BorderColor = p.Border;
         }
 
         private void BuildLayout()
         {
-            // Top bar: brand badge + initialise button + right-aligned pill toggles (LIGHT / DARK / AUTO)
             _headerBrandBadge.SetBounds(16, 14, 120, 24);
             _headerBrandBadge.Paint += (_, e) =>
             {
@@ -459,7 +423,6 @@ namespace CPulseMinimal
             _btnThemeDark.SetBounds(412, 13, 54, 26);
             _btnThemeAuto.SetBounds(472, 13, 52, 26);
 
-            // Row 1: Folder input + BROWSE + ANALYZE
             _txtFolder.SetBounds(16, 50, 290, 28);
             _txtFolder.BorderStyle = BorderStyle.FixedSingle;
 
@@ -472,11 +435,9 @@ namespace CPulseMinimal
             _btnAnalyze.FlatAppearance.BorderSize = 1;
             _btnAnalyze.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
 
-            // Row 2: Exclusive summary cards -> Left: PARTIAL / Right: DRAFT
             _cardPartial.SetBounds(16, 90, 248, 82);
             _cardDraft.SetBounds(276, 90, 248, 82);
 
-            // Row 3: top-down log pane (with left windmill slot during ANALYZE)
             _windmill.SetBounds(16, 186, 28, 28);
             _windmill.Visible = false;
 
@@ -489,14 +450,12 @@ namespace CPulseMinimal
             _txtLog.Font = new Font("Cascadia Code", 9.5F, FontStyle.Regular);
             _txtLog.TabStop = false;
 
-            // Log option checkbox just above APPLY / UNDO
             _chkLogToFile.SetBounds(16, 396, 220, 22);
             _chkLogToFile.Text = "log to file";
             _chkLogToFile.Checked = true;
             _chkLogToFile.Enabled = false;
             _chkLogToFile.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
 
-            // Row 4: APPLY + UNDO at the bottom
             _btnApply.SetBounds(16, 426, 248, 40);
             _btnApply.FlatStyle = FlatStyle.Flat;
             _btnApply.FlatAppearance.BorderSize = 1;
@@ -546,10 +505,7 @@ namespace CPulseMinimal
 
             _chkLogToFile.CheckedChanged += (_, _) =>
             {
-                if (_chkLogToFile.Checked)
-                {
-                    SyncLogToFileIfEnabled();
-                }
+                if (_chkLogToFile.Checked) SyncLogToFileIfEnabled();
             };
 
             _btnBrowse.Click += (_, _) =>
@@ -573,7 +529,6 @@ namespace CPulseMinimal
                 UpdateSequenceControls();
             };
 
-            // Exclusive card selection after ANALYZE (zero-count cards are disabled)
             _cardPartial.Click += (_, _) =>
             {
                 if (!_isBusy && _isAnalyzed && _partialCount > 0)
@@ -605,6 +560,7 @@ namespace CPulseMinimal
 
         private void RunInitialiseSequence(bool includeStartVersion)
         {
+            _analyzeCts?.Cancel();
             _etaTimer.Stop();
             _windmill.StopSpinning();
             _isBusy = false;
@@ -640,24 +596,14 @@ namespace CPulseMinimal
             UpdateSequenceControls();
         }
 
-        private static string NowTimeString()
-        {
-            return DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        }
-
-        private static string NowDateTimeString()
-        {
-            return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-        }
+        private static string NowTimeString() => DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        private static string NowDateTimeString() => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
         private void AppendTopLog(string message)
         {
             string line = $"{NowTimeString()}  {message}";
             _logLines.Insert(0, line);
-            while (_logLines.Count > 500)
-            {
-                _logLines.RemoveAt(_logLines.Count - 1);
-            }
+            while (_logLines.Count > 500) _logLines.RemoveAt(_logLines.Count - 1);
             RenderLogTextBox();
             SyncLogToFileIfEnabled();
         }
@@ -665,10 +611,7 @@ namespace CPulseMinimal
         private void AppendTopLogRaw(string rawLine)
         {
             _logLines.Insert(0, rawLine);
-            while (_logLines.Count > 500)
-            {
-                _logLines.RemoveAt(_logLines.Count - 1);
-            }
+            while (_logLines.Count > 500) _logLines.RemoveAt(_logLines.Count - 1);
             RenderLogTextBox();
             SyncLogToFileIfEnabled();
         }
@@ -676,15 +619,8 @@ namespace CPulseMinimal
         private void AppendTopLogFromBackground(string message)
         {
             if (IsDisposed || !IsHandleCreated) return;
-
-            if (InvokeRequired)
-            {
-                BeginInvoke(() => AppendTopLog(message));
-            }
-            else
-            {
-                AppendTopLog(message);
-            }
+            if (InvokeRequired) BeginInvoke(() => AppendTopLog(message));
+            else AppendTopLog(message);
         }
 
         private void UpsertTopProgressLog(string message)
@@ -692,20 +628,14 @@ namespace CPulseMinimal
             _progressTimestamp ??= NowTimeString();
             string line = $"{_progressTimestamp}  {message}";
 
-            if (_hasProgressLine && _logLines.Count > 0)
-            {
-                _logLines[0] = line;
-            }
+            if (_hasProgressLine && _logLines.Count > 0) _logLines[0] = line;
             else
             {
                 _logLines.Insert(0, line);
                 _hasProgressLine = true;
             }
 
-            while (_logLines.Count > 500)
-            {
-                _logLines.RemoveAt(_logLines.Count - 1);
-            }
+            while (_logLines.Count > 500) _logLines.RemoveAt(_logLines.Count - 1);
             RenderLogTextBox();
             SyncLogToFileIfEnabled();
         }
@@ -775,14 +705,8 @@ namespace CPulseMinimal
             _isBusy = busy;
             _isAnalyzing = busy && analyzing;
 
-            if (_isAnalyzing)
-            {
-                _windmill.StartSpinning();
-            }
-            else
-            {
-                _windmill.StopSpinning();
-            }
+            if (_isAnalyzing) _windmill.StartSpinning();
+            else _windmill.StopSpinning();
 
             RefreshCards();
             UpdateSequenceControls();
@@ -807,7 +731,6 @@ namespace CPulseMinimal
             }
             else if (!_isAnalyzed)
             {
-                // After target folder is chosen, BROWSE is disabled and ANALYZE becomes active
                 _btnInitialise.Enabled = true;
                 _txtFolder.Enabled = !hasFolderText;
                 _btnBrowse.Enabled = !hasFolderText;
@@ -818,8 +741,6 @@ namespace CPulseMinimal
             }
             else
             {
-                // After ANALYZE finishes: folder input & ANALYZE are disabled;
-                // APPLY and UNDO are mutually exclusive.
                 _btnInitialise.Enabled = true;
                 _txtFolder.Enabled = false;
                 _btnBrowse.Enabled = false;
@@ -837,7 +758,6 @@ namespace CPulseMinimal
                 }
             }
 
-            // Enable "log to file" checkbox when APPLY is enabled
             _chkLogToFile.Enabled = _btnApply.Enabled;
             _chkLogToFile.ForeColor = _chkLogToFile.Enabled ? p.Text : p.Muted;
 
@@ -864,9 +784,7 @@ namespace CPulseMinimal
         {
             string baseDir = AppContext.BaseDirectory;
             string hash = Convert.ToHexString(
-                SHA256.HashData(
-                    Encoding.UTF8.GetBytes(Path.GetFullPath(targetFolder).ToLowerInvariant())
-                )
+                SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(targetFolder).ToLowerInvariant()))
             )[..12];
             return Path.Combine(baseDir, $"cpulse_undo_{hash}.json");
         }
@@ -882,11 +800,7 @@ namespace CPulseMinimal
                 "chrono-pulse-helper-v101-02.exe",
                 "chrono-pulse-helper-v101-01.exe"
             };
-            string[] dirs =
-            {
-                AppContext.BaseDirectory,
-                Directory.GetCurrentDirectory()
-            };
+            string[] dirs = { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
 
             foreach (var d in dirs.Distinct())
             {
@@ -905,47 +819,55 @@ namespace CPulseMinimal
             if (string.IsNullOrWhiteSpace(raw)) return false;
 
             string s = raw.Trim();
-            string[] formats =
+            string[] dateOnlyFormats = { "yyyy-MM-dd", "yyyy-MM", "yyyy" };
+            if (DateTime.TryParseExact(
+                s,
+                dateOnlyFormats,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out DateTime dateOnly))
+            {
+                parsed = DateTime.SpecifyKind(dateOnly, DateTimeKind.Local);
+                return true;
+            }
+
+            string[] dateTimeFormats =
             {
                 "yyyy-MM-dd HH:mm:ss",
                 "yyyy-MM-ddTHH:mm:ss",
-                "yyyy-MM-ddTHH:mm:ssK",
                 "yyyy:MM:dd HH:mm:ss",
                 "yyyy/MM/dd HH:mm:ss"
             };
-
-            if (DateTime.TryParseExact(s, formats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out parsed))
+            if (DateTime.TryParseExact(
+                s,
+                dateTimeFormats,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeLocal,
+                out parsed))
             {
                 return true;
             }
-            return DateTime.TryParse(s, CultureInfo.CurrentCulture, DateTimeStyles.AssumeLocal, out parsed);
+
+            if (DateTime.TryParse(s, CultureInfo.CurrentCulture, DateTimeStyles.AssumeLocal, out parsed))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private static string ResolveSyncStatus(HelperMediaItem item)
         {
-            if (!string.IsNullOrWhiteSpace(item.FsEval?.SyncState))
-            {
-                return item.FsEval.SyncState.Trim();
-            }
-            if (!string.IsNullOrWhiteSpace(item.Audit?.SyncStatus))
-            {
-                return item.Audit.SyncStatus.Trim();
-            }
+            if (!string.IsNullOrWhiteSpace(item.FsEval?.SyncState)) return item.FsEval.SyncState.Trim();
+            if (!string.IsNullOrWhiteSpace(item.Audit?.SyncStatus)) return item.Audit.SyncStatus.Trim();
             return "";
         }
 
         private static string ResolveFileName(HelperMediaItem item)
         {
-            if (!string.IsNullOrWhiteSpace(item.FileName))
-            {
-                return item.FileName.Trim();
-            }
+            if (!string.IsNullOrWhiteSpace(item.FileName)) return item.FileName.Trim();
             string rawPath = !string.IsNullOrWhiteSpace(item.Path) ? item.Path : (item.FullName ?? "");
-            if (!string.IsNullOrWhiteSpace(rawPath))
-            {
-                return Path.GetFileName(rawPath);
-            }
-            return "";
+            return !string.IsNullOrWhiteSpace(rawPath) ? Path.GetFileName(rawPath) : "";
         }
 
         private static string FormatDtOrDash(string? raw)
@@ -958,16 +880,31 @@ namespace CPulseMinimal
             return raw.Trim();
         }
 
+        // MusicBrainz first_release_date has highest priority for RESOLVED DATE (100% adoption when present)
+        private static (string CreateDt, string ModDt, string Source) ResolveCandidateDates(HelperMediaItem item)
+        {
+            string? mbRelease = item.MusicBrainz?.FirstReleaseDate;
+            if (!string.IsNullOrWhiteSpace(mbRelease) && TryParseCandidateDateTime(mbRelease, out DateTime mbDt))
+            {
+                string formatted = mbDt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                return (formatted, formatted, "MUSICBRAINZ");
+            }
+
+            string? createRaw = item.FsEval?.PrimeCandidateCreateDt;
+            string? modRaw = item.FsEval?.PrimeCandidateModifiedDt;
+            return (
+                string.IsNullOrWhiteSpace(createRaw) ? "" : createRaw.Trim(),
+                string.IsNullOrWhiteSpace(modRaw) ? "" : modRaw.Trim(),
+                "HELPER"
+            );
+        }
+
         private static (string FsStart, string FsEnd) ResolveFsTimes(HelperMediaItem item)
         {
-            string? createRaw = item.FsEval?.FsCreateDt
-                ?? item.FsEval?.CreateDt
-                ?? item.FsEval?.CreatedAt;
-            string? modRaw = item.FsEval?.FsModifiedDt
-                ?? item.FsEval?.ModifiedDt
-                ?? item.FsEval?.UpdatedAt;
+            string? createRaw = item.FsEval?.FsCreateDt ?? item.FsEval?.CreateDt ?? item.FsEval?.CreatedAt;
+            string? modRaw = item.FsEval?.FsModifiedDt ?? item.FsEval?.ModifiedDt ?? item.FsEval?.UpdatedAt;
 
-            if ((string.IsNullOrWhiteSpace(createRaw) || string.IsNullOrWhiteSpace(modRaw)))
+            if (string.IsNullOrWhiteSpace(createRaw) || string.IsNullOrWhiteSpace(modRaw))
             {
                 string fullPath = !string.IsNullOrWhiteSpace(item.Path) ? item.Path : (item.FullName ?? "");
                 if (!string.IsNullOrWhiteSpace(fullPath) && File.Exists(fullPath))
@@ -975,19 +912,10 @@ namespace CPulseMinimal
                     try
                     {
                         var fi = new FileInfo(fullPath);
-                        if (string.IsNullOrWhiteSpace(createRaw))
-                        {
-                            createRaw = fi.CreationTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                        }
-                        if (string.IsNullOrWhiteSpace(modRaw))
-                        {
-                            modRaw = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                        }
+                        createRaw ??= fi.CreationTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                        modRaw ??= fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
                     }
-                    catch
-                    {
-                        // Ignore filesystem read errors
-                    }
+                    catch { }
                 }
             }
 
@@ -996,44 +924,32 @@ namespace CPulseMinimal
 
         private void EmitPartialOrDriftDetailsToLog(IEnumerable<HelperMediaItem> items)
         {
-            // Output ONLY items whose status is PARTIAL or DRIFT
             foreach (var item in items)
             {
                 string statusUpper = ResolveSyncStatus(item).ToUpperInvariant();
-                if (statusUpper != "PARTIAL" && statusUpper != "DRIFT")
-                {
-                    continue;
-                }
+                if (statusUpper != "PARTIAL" && statusUpper != "DRIFT") continue;
 
                 string logDateTime = NowDateTimeString();
                 string fileName = ResolveFileName(item);
-                string kindLower = statusUpper.ToLowerInvariant(); // "partial" or "drift"
-                string candStart = FormatDtOrDash(item.FsEval?.PrimeCandidateCreateDt);
-                string candEnd = FormatDtOrDash(item.FsEval?.PrimeCandidateModifiedDt);
+                string kindLower = statusUpper.ToLowerInvariant();
+                var (candStart, candEnd, src) = ResolveCandidateDates(item);
                 var (fsStart, fsEnd) = ResolveFsTimes(item);
+                string mbStatus = item.MusicBrainz?.Status ?? "none";
 
-                string detailLine = $"{logDateTime} | {fileName} | {kindLower} | {candStart} | {candEnd} | {fsStart} | {fsEnd}";
+                string detailLine = $"{logDateTime} | {fileName} | {kindLower} | {FormatDtOrDash(candStart)} | {FormatDtOrDash(candEnd)} | {fsStart} | {fsEnd} | mb={src}:{mbStatus}";
                 AppendTopLogRaw(detailLine);
             }
         }
 
         private int CountFilesRoughly(string folder)
         {
-            try
-            {
-                return Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Count();
-            }
-            catch
-            {
-                return 0;
-            }
+            try { return Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Count(); }
+            catch { return 0; }
         }
 
-        // Parses "PROGRESS <done>/<total>" emitted by the Go helper on stderr
         private void TryApplyHelperStderrProgress(string? line)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
-
             string trimmed = line.Trim();
             if (!trimmed.StartsWith("PROGRESS ", StringComparison.OrdinalIgnoreCase)) return;
 
@@ -1041,25 +957,14 @@ namespace CPulseMinimal
             int slashIdx = payload.IndexOf('/');
             if (slashIdx <= 0 || slashIdx >= payload.Length - 1) return;
 
-            string donePart = payload[..slashIdx].Trim();
-            string totalPart = payload[(slashIdx + 1)..].Trim();
-
-            if (!int.TryParse(donePart, NumberStyles.Integer, CultureInfo.InvariantCulture, out int done) || done < 0)
-                return;
-            if (!int.TryParse(totalPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out int total) || total <= 0)
-                return;
+            if (!int.TryParse(payload[..slashIdx].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int done) || done < 0) return;
+            if (!int.TryParse(payload[(slashIdx + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int total) || total <= 0) return;
 
             lock (_progressLock)
             {
                 _processedItemsCount = done;
-                if (total > _totalEstimatedItems)
-                {
-                    _totalEstimatedItems = total;
-                }
-                if (_processedItemsCount > _totalEstimatedItems)
-                {
-                    _totalEstimatedItems = _processedItemsCount;
-                }
+                if (total > _totalEstimatedItems) _totalEstimatedItems = total;
+                if (_processedItemsCount > _totalEstimatedItems) _totalEstimatedItems = _processedItemsCount;
             }
         }
 
@@ -1069,12 +974,7 @@ namespace CPulseMinimal
             int hours = totalSec / 3600;
             int mins = (totalSec % 3600) / 60;
             int secs = totalSec % 60;
-
-            if (hours > 0)
-            {
-                return $"{hours:00}:{mins:00}:{secs:00}";
-            }
-            return $"{mins:00}:{secs:00}";
+            return hours > 0 ? $"{hours:00}:{mins:00}:{secs:00}" : $"{mins:00}:{secs:00}";
         }
 
         private string FormatProgressMessage()
@@ -1087,14 +987,9 @@ namespace CPulseMinimal
                 double elapsedSec = _scanStopwatch?.Elapsed.TotalSeconds ?? 0.0;
                 int total = Math.Max(_totalEstimatedItems, _processedItemsCount);
 
-                if (total > 0)
-                {
-                    pct = Math.Clamp((int)Math.Floor((_processedItemsCount * 100.0) / total), 0, 99);
-                }
-                else
-                {
-                    pct = Math.Clamp(_processedItemsCount / 10, 0, 99);
-                }
+                pct = total > 0
+                    ? Math.Clamp((int)Math.Floor((_processedItemsCount * 100.0) / total), 0, 99)
+                    : Math.Clamp(_processedItemsCount / 10, 0, 99);
 
                 bool countChanged = _processedItemsCount != _lastReportedProcessedCount;
                 _lastReportedProcessedCount = _processedItemsCount;
@@ -1102,7 +997,6 @@ namespace CPulseMinimal
                 if (_processedItemsCount > 0 && elapsedSec > 0.25 && total > _processedItemsCount)
                 {
                     double currentRate = elapsedSec / _processedItemsCount;
-
                     if (!_batchRateCaptured && _processedItemsCount >= 100)
                     {
                         _secondsPerItemRate = currentRate;
@@ -1114,18 +1008,10 @@ namespace CPulseMinimal
                     }
 
                     double activeRate = _secondsPerItemRate ?? currentRate;
-                    int remainingItems = total - _processedItemsCount;
-                    double computedRemSec = Math.Max(0.0, remainingItems * activeRate);
+                    double computedRemSec = Math.Max(0.0, (total - _processedItemsCount) * activeRate);
 
-                    if (countChanged || !_lastRemainingSec.HasValue)
-                    {
-                        _lastRemainingSec = computedRemSec;
-                    }
-                    else
-                    {
-                        // Tick down smoothly by 1 second between progress updates
-                        _lastRemainingSec = Math.Max(0.0, _lastRemainingSec.Value - 1.0);
-                    }
+                    if (countChanged || !_lastRemainingSec.HasValue) _lastRemainingSec = computedRemSec;
+                    else _lastRemainingSec = Math.Max(0.0, _lastRemainingSec.Value - 1.0);
 
                     etaText = Tr("{ETA} LEFT", ("{ETA}", FormatCountdownMinSec(_lastRemainingSec.Value)));
                 }
@@ -1169,7 +1055,12 @@ namespace CPulseMinimal
                 return;
             }
 
-            int approxCount = await Task.Run(() => CountFilesRoughly(folder));
+            _analyzeCts?.Cancel();
+            _analyzeCts?.Dispose();
+            _analyzeCts = new CancellationTokenSource();
+            CancellationToken ct = _analyzeCts.Token;
+
+            int approxCount = await Task.Run(() => CountFilesRoughly(folder), ct);
 
             lock (_progressLock)
             {
@@ -1189,16 +1080,14 @@ namespace CPulseMinimal
 
             try
             {
-                var items = await Task.Run(() => ExecuteHelperScanStreaming(helperExe, folder));
+                var items = await Task.Run(() => ExecuteHelperScanStreaming(helperExe, folder), ct);
+                await EnrichWithMusicBrainzAsync(items, ct);
 
                 _etaTimer.Stop();
                 lock (_progressLock)
                 {
                     _scanStopwatch?.Stop();
-                    if (_totalEstimatedItems > 0)
-                    {
-                        _processedItemsCount = _totalEstimatedItems;
-                    }
+                    if (_totalEstimatedItems > 0) _processedItemsCount = _totalEstimatedItems;
                     _lastRemainingSec = 0.0;
                 }
                 FinalizeTopProgressLog();
@@ -1214,9 +1103,14 @@ namespace CPulseMinimal
                 _isApplied = false;
                 _snapshotPath = "";
 
-                AppendTopLog(Tr("{P} PERTIAL / {D} DRIFT FILES DETECTED",
+                int mbHits = items.Count(x =>
+                    string.Equals(x.MusicBrainz?.Status, "hit", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(x.MusicBrainz?.Status, "cached", StringComparison.OrdinalIgnoreCase));
+
+                AppendTopLog(Tr("{P} PERTIAL / {D} DRIFT FILES DETECTED (MB={MB})",
                     ("{P}", _partialCount.ToString(CultureInfo.InvariantCulture)),
-                    ("{D}", _draftCount.ToString(CultureInfo.InvariantCulture))));
+                    ("{D}", _draftCount.ToString(CultureInfo.InvariantCulture)),
+                    ("{MB}", mbHits.ToString(CultureInfo.InvariantCulture))));
 
                 if (_partialCount == 0 && _draftCount == 0)
                 {
@@ -1235,6 +1129,17 @@ namespace CPulseMinimal
                     EmitPartialOrDriftDetailsToLog(items);
                 }
             }
+            catch (OperationCanceledException)
+            {
+                _etaTimer.Stop();
+                FinalizeTopProgressLog();
+                _isBusy = false;
+                _isAnalyzing = false;
+                _windmill.StopSpinning();
+                RefreshCards();
+                UpdateSequenceControls();
+                AppendTopLog("ANALYZE CANCELLED");
+            }
             catch (Exception ex)
             {
                 _etaTimer.Stop();
@@ -1252,12 +1157,51 @@ namespace CPulseMinimal
             }
         }
 
+        private async Task EnrichWithMusicBrainzAsync(List<HelperMediaItem> items, CancellationToken ct)
+        {
+            int onlineCalls = 0;
+
+            foreach (var item in items)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (item.MusicBrainz is not null && !string.IsNullOrWhiteSpace(item.MusicBrainz.FirstReleaseDate))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.MusicBrainz.LookupKey))
+                    {
+                        _mbClient.UpsertFromHelper(item.MusicBrainz);
+                    }
+                    continue;
+                }
+
+                string? artist = item.AudioTags?.Artist ?? item.Dashboard?.AudioArtist;
+                string? album = item.AudioTags?.Album ?? item.Dashboard?.AudioAlbum;
+                if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album)) continue;
+
+                var mbInfo = await _mbClient.LookupAsync(artist, album, ct);
+                if (mbInfo is not null)
+                {
+                    item.MusicBrainz = mbInfo;
+                    if (string.Equals(mbInfo.Status, "hit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        onlineCalls++;
+                        if (onlineCalls % 25 == 0)
+                        {
+                            _mbClient.Flush();
+                        }
+                    }
+                }
+            }
+
+            _mbClient.Flush();
+        }
+
         private List<HelperMediaItem> ExecuteHelperScanStreaming(string helperExe, string folder)
         {
             var psi = new ProcessStartInfo
             {
                 FileName = helperExe,
-                Arguments = $"--tolerance 30 --workers 8 --recursive \"{folder}\"",
+                Arguments = $"--tolerance 30 --workers 8 --recursive --musicbrainz \"{folder}\"",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -1281,10 +1225,7 @@ namespace CPulseMinimal
                 }
                 else if (!string.IsNullOrWhiteSpace(line))
                 {
-                    lock (stderrLock)
-                    {
-                        stderrNonProgress.Add(line);
-                    }
+                    lock (stderrLock) stderrNonProgress.Add(line);
                 }
             };
 
@@ -1299,10 +1240,8 @@ namespace CPulseMinimal
             {
                 int read = proc.StandardOutput.Read(charBuf, 0, charBuf.Length);
                 if (read <= 0) break;
-
                 sb.Append(charBuf, 0, read);
 
-                // Capture only the first 20 non-newline characters of helper stdout once
                 if (!first20Reported)
                 {
                     for (int i = 0; i < read && first20.Length < 20; i++)
@@ -1329,10 +1268,7 @@ namespace CPulseMinimal
             proc.WaitForExit();
 
             string stderrText;
-            lock (stderrLock)
-            {
-                stderrText = string.Join(Environment.NewLine, stderrNonProgress).Trim();
-            }
+            lock (stderrLock) stderrText = string.Join(Environment.NewLine, stderrNonProgress).Trim();
 
             if (proc.ExitCode != 0)
             {
@@ -1350,10 +1286,7 @@ namespace CPulseMinimal
                 if (parsed.Count > 0)
                 {
                     _processedItemsCount = parsed.Count;
-                    if (parsed.Count > _totalEstimatedItems)
-                    {
-                        _totalEstimatedItems = parsed.Count;
-                    }
+                    if (parsed.Count > _totalEstimatedItems) _totalEstimatedItems = parsed.Count;
                 }
             }
 
@@ -1408,26 +1341,16 @@ namespace CPulseMinimal
             foreach (var item in items)
             {
                 string status = ResolveSyncStatus(item);
-                if (!string.Equals(status, matchState, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                if (!string.Equals(status, matchState, StringComparison.OrdinalIgnoreCase)) continue;
 
                 string path = !string.IsNullOrWhiteSpace(item.Path) ? item.Path : (item.FullName ?? "");
-                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                {
-                    continue;
-                }
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
 
-                string? createRaw = item.FsEval?.PrimeCandidateCreateDt;
-                string? modRaw = item.FsEval?.PrimeCandidateModifiedDt;
+                var (createRaw, modRaw, _) = ResolveCandidateDates(item);
 
                 bool hasCreate = TryParseCandidateDateTime(createRaw, out DateTime createDt);
                 bool hasMod = TryParseCandidateDateTime(modRaw, out DateTime modDt);
-                if (!hasCreate && !hasMod)
-                {
-                    continue;
-                }
+                if (!hasCreate && !hasMod) continue;
                 if (!hasCreate) createDt = modDt;
                 if (!hasMod) modDt = createDt;
 
@@ -1439,18 +1362,40 @@ namespace CPulseMinimal
                     LastWriteTimeUtc = fi.LastWriteTimeUtc
                 });
 
-                DateTime utcCreate = createDt.Kind == DateTimeKind.Utc ? createDt : createDt.ToUniversalTime();
-                DateTime utcMod = modDt.Kind == DateTimeKind.Utc ? modDt : modDt.ToUniversalTime();
-                fi.CreationTimeUtc = utcCreate;
-                fi.LastWriteTimeUtc = utcMod;
-                updated++;
+                DateTime utcCreate = createDt.Kind == DateTimeKind.Utc
+                    ? createDt
+                    : DateTime.SpecifyKind(createDt, DateTimeKind.Local).ToUniversalTime();
+                DateTime utcMod = modDt.Kind == DateTimeKind.Utc
+                    ? modDt
+                    : DateTime.SpecifyKind(modDt, DateTimeKind.Local).ToUniversalTime();
+
+                FileAttributes originalAttrs = fi.Attributes;
+                bool clearedReadOnly = false;
+                try
+                {
+                    if ((originalAttrs & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(path, originalAttrs & ~FileAttributes.ReadOnly);
+                        clearedReadOnly = true;
+                    }
+
+                    // CreationTimeUtc (FileSystemCreateDate) と LastWriteTimeUtc (FileSystemModifiedDate) の両方を明示更新
+                    File.SetCreationTimeUtc(path, utcCreate);
+                    File.SetLastWriteTimeUtc(path, utcMod);
+                    updated++;
+                }
+                finally
+                {
+                    if (clearedReadOnly)
+                    {
+                        try { File.SetAttributes(path, originalAttrs); } catch { }
+                    }
+                }
             }
 
             string baseDir = AppContext.BaseDirectory;
             string hash = Convert.ToHexString(
-                SHA256.HashData(
-                    Encoding.UTF8.GetBytes(Path.GetFullPath(folder).ToLowerInvariant())
-                )
+                SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(folder).ToLowerInvariant()))
             )[..12];
             string snapFile = Path.Combine(baseDir, $"cpulse_undo_{hash}.json");
             File.WriteAllText(snapFile, JsonSerializer.Serialize(snapshots, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
@@ -1487,9 +1432,26 @@ namespace CPulseMinimal
                     {
                         if (string.IsNullOrWhiteSpace(e.Path) || !File.Exists(e.Path)) continue;
                         var fi = new FileInfo(e.Path);
-                        fi.CreationTimeUtc = e.CreationTimeUtc;
-                        fi.LastWriteTimeUtc = e.LastWriteTimeUtc;
-                        count++;
+                        FileAttributes originalAttrs = fi.Attributes;
+                        bool clearedReadOnly = false;
+                        try
+                        {
+                            if ((originalAttrs & FileAttributes.ReadOnly) != 0)
+                            {
+                                File.SetAttributes(e.Path, originalAttrs & ~FileAttributes.ReadOnly);
+                                clearedReadOnly = true;
+                            }
+                            File.SetCreationTimeUtc(e.Path, e.CreationTimeUtc);
+                            File.SetLastWriteTimeUtc(e.Path, e.LastWriteTimeUtc);
+                            count++;
+                        }
+                        finally
+                        {
+                            if (clearedReadOnly)
+                            {
+                                try { File.SetAttributes(e.Path, originalAttrs); } catch { }
+                            }
+                        }
                     }
 
                     File.Delete(snapFile);
@@ -1531,10 +1493,7 @@ namespace CPulseMinimal
                 _ => null
             };
 
-            if (target is not null)
-            {
-                DrawCalloutRing(e.Graphics, target.Bounds, p.GuideGlow);
-            }
+            if (target is not null) DrawCalloutRing(e.Graphics, target.Bounds, p.GuideGlow);
         }
 
         private static void DrawCalloutRing(Graphics g, Rectangle bounds, Color color)
@@ -1551,12 +1510,311 @@ namespace CPulseMinimal
         {
             if (disposing)
             {
+                _analyzeCts?.Cancel();
+                _analyzeCts?.Dispose();
                 _etaTimer.Dispose();
                 _windmill.Dispose();
+                _mbClient.Dispose();
             }
             base.Dispose(disposing);
         }
 
+        // === MusicBrainz Client (Cache + Online Lookup, ported from musicbrainz.go) ===
+        private sealed class MusicBrainzClient : IDisposable
+        {
+            private const string MbBaseUrl = "https://musicbrainz.org/ws/2/release-group/";
+            private static readonly TimeSpan RateLimitWait = TimeSpan.FromMilliseconds(1100);
+
+            private static readonly Regex NoiseParensRegex = new(
+                @"\s*[\(\[【（][^)\]】）]*(?:remaster|edition|deluxe|limited|bonus|anniversary|paper\s*sleeve|紙ジャケ|初回|限定|リマスター|盤)[^)\]】）]*[\)\]】）]",
+                RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            private static readonly Regex MultiSpaceRegex = new(@"\s+", RegexOptions.Compiled);
+
+            private readonly string _cachePath;
+            private readonly bool _enableOnlineLookup;
+            private readonly SemaphoreSlim _gate = new(1, 1);
+            private readonly object _cacheLock = new();
+            private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
+            private MbCacheFile _cache = new();
+            private DateTime _lastReqUtc = DateTime.MinValue;
+            private bool _dirty;
+
+            public MusicBrainzClient(string cachePath, bool enableOnlineLookup = true)
+            {
+                _cachePath = cachePath;
+                _enableOnlineLookup = enableOnlineLookup;
+                _http.DefaultRequestHeaders.UserAgent.ParseAdd("ChronoPulseSimple/1.02.66.0 (read-only-audit)");
+                LoadCache();
+            }
+
+            public static string NormalizeField(string? value, bool stripNoise)
+            {
+                if (string.IsNullOrWhiteSpace(value)) return "";
+                string s = value.Trim();
+                if (stripNoise) s = NoiseParensRegex.Replace(s, "");
+                s = MultiSpaceRegex.Replace(s, " ");
+                return s.Trim().ToLowerInvariant();
+            }
+
+            public static string BuildLookupKey(string? artist, string? album)
+            {
+                string na = NormalizeField(artist, false);
+                string nb = NormalizeField(album, true);
+                return (string.IsNullOrEmpty(na) || string.IsNullOrEmpty(nb)) ? "" : $"{na}|{nb}";
+            }
+
+            public async Task<MusicBrainzInfo?> LookupAsync(string? artist, string? album, CancellationToken ct)
+            {
+                string key = BuildLookupKey(artist, album);
+                if (string.IsNullOrEmpty(key)) return new MusicBrainzInfo { Status = "skipped" };
+
+                lock (_cacheLock)
+                {
+                    if (_cache.Entries.TryGetValue(key, out var e))
+                    {
+                        return new MusicBrainzInfo
+                        {
+                            LookupKey = key,
+                            ReleaseGroupMBID = e.ReleaseGroupMBID,
+                            FirstReleaseDate = e.FirstReleaseDate,
+                            Title = e.Title,
+                            Status = e.NotFound ? "not_found" : "cached",
+                            FetchedAt = e.FetchedAt
+                        };
+                    }
+                }
+
+                if (!_enableOnlineLookup)
+                {
+                    return new MusicBrainzInfo { LookupKey = key, Status = "skipped" };
+                }
+
+                await _gate.WaitAsync(ct);
+                try
+                {
+                    lock (_cacheLock)
+                    {
+                        if (_cache.Entries.TryGetValue(key, out var e))
+                        {
+                            return new MusicBrainzInfo
+                            {
+                                LookupKey = key,
+                                ReleaseGroupMBID = e.ReleaseGroupMBID,
+                                FirstReleaseDate = e.FirstReleaseDate,
+                                Title = e.Title,
+                                Status = e.NotFound ? "not_found" : "cached",
+                                FetchedAt = e.FetchedAt
+                            };
+                        }
+                    }
+
+                    TimeSpan elapsed = DateTime.UtcNow - _lastReqUtc;
+                    if (_lastReqUtc != DateTime.MinValue && elapsed < RateLimitWait)
+                    {
+                        await Task.Delay(RateLimitWait - elapsed, ct);
+                    }
+                    _lastReqUtc = DateTime.UtcNow;
+
+                    string cleanAlbum = NormalizeField(album, true);
+                    string query = $"artist:\"{artist!.Trim()}\" AND releasegroup:\"{cleanAlbum}\"";
+                    string url = $"{MbBaseUrl}?query={Uri.EscapeDataString(query)}&fmt=json&limit=1";
+
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Headers.TryAddWithoutValidation("Accept", "application/json");
+
+                    using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                    if (resp.StatusCode == HttpStatusCode.ServiceUnavailable || resp.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        return new MusicBrainzInfo { LookupKey = key, Status = "error" };
+                    }
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return new MusicBrainzInfo { LookupKey = key, Status = "error" };
+                    }
+
+                    await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    var parsed = await JsonSerializer.DeserializeAsync<MbSearchResponse>(stream, cancellationToken: ct);
+                    string fetchedAt = DateTime.UtcNow.ToString("o");
+
+                    MbCacheEntry entry;
+                    bool found = parsed?.ReleaseGroups is { Count: > 0 };
+                    if (!found)
+                    {
+                        entry = new MbCacheEntry { NotFound = true, FetchedAt = fetchedAt };
+                    }
+                    else
+                    {
+                        var rg = parsed!.ReleaseGroups![0];
+                        entry = new MbCacheEntry
+                        {
+                            ReleaseGroupMBID = rg.Id,
+                            FirstReleaseDate = rg.FirstReleaseDate,
+                            Title = rg.Title,
+                            NotFound = false,
+                            FetchedAt = fetchedAt
+                        };
+                    }
+
+                    lock (_cacheLock)
+                    {
+                        _cache.Entries[key] = entry;
+                        _dirty = true;
+                    }
+
+                    if (!found)
+                    {
+                        return new MusicBrainzInfo { LookupKey = key, Status = "not_found", FetchedAt = fetchedAt };
+                    }
+
+                    return new MusicBrainzInfo
+                    {
+                        LookupKey = key,
+                        ReleaseGroupMBID = entry.ReleaseGroupMBID,
+                        FirstReleaseDate = entry.FirstReleaseDate,
+                        Title = entry.Title,
+                        Status = "hit",
+                        FetchedAt = fetchedAt
+                    };
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    return new MusicBrainzInfo { LookupKey = key, Status = "error" };
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+            }
+
+            public void UpsertFromHelper(MusicBrainzInfo info)
+            {
+                if (string.IsNullOrWhiteSpace(info.LookupKey)) return;
+                if (string.Equals(info.Status, "error", StringComparison.OrdinalIgnoreCase)) return;
+
+                lock (_cacheLock)
+                {
+                    _cache.Entries[info.LookupKey] = new MbCacheEntry
+                    {
+                        ReleaseGroupMBID = info.ReleaseGroupMBID,
+                        FirstReleaseDate = info.FirstReleaseDate,
+                        Title = info.Title,
+                        NotFound = string.Equals(info.Status, "not_found", StringComparison.OrdinalIgnoreCase),
+                        FetchedAt = string.IsNullOrWhiteSpace(info.FetchedAt) ? DateTime.UtcNow.ToString("o") : info.FetchedAt
+                    };
+                    _dirty = true;
+                }
+            }
+
+            public void Flush()
+            {
+                lock (_cacheLock)
+                {
+                    if (!_dirty) return;
+                    try
+                    {
+                        string? dir = Path.GetDirectoryName(_cachePath);
+                        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                        string tmp = _cachePath + ".tmp." + Guid.NewGuid().ToString("N");
+                        string json = JsonSerializer.Serialize(_cache, new JsonSerializerOptions { WriteIndented = true });
+                        File.WriteAllText(tmp, json + Environment.NewLine, Encoding.UTF8);
+                        File.Move(tmp, _cachePath, overwrite: true);
+                        _dirty = false;
+                    }
+                    catch { }
+                }
+            }
+
+            private void LoadCache()
+            {
+                try
+                {
+                    if (!File.Exists(_cachePath)) return;
+                    string json = File.ReadAllText(_cachePath, Encoding.UTF8);
+                    var loaded = JsonSerializer.Deserialize<MbCacheFile>(json);
+                    if (loaded?.Entries is not null) _cache = loaded;
+                }
+                catch { }
+            }
+
+            public void Dispose()
+            {
+                Flush();
+                _gate.Dispose();
+                _http.Dispose();
+            }
+        }
+
+        private sealed class MbSearchResponse
+        {
+            [JsonPropertyName("release-groups")]
+            public List<MbReleaseGroup>? ReleaseGroups { get; set; }
+        }
+
+        private sealed class MbReleaseGroup
+        {
+            [JsonPropertyName("id")]
+            public string? Id { get; set; }
+
+            [JsonPropertyName("title")]
+            public string? Title { get; set; }
+
+            [JsonPropertyName("first-release-date")]
+            public string? FirstReleaseDate { get; set; }
+        }
+
+        private sealed class MbCacheFile
+        {
+            [JsonPropertyName("version")]
+            public int Version { get; set; } = 1;
+
+            [JsonPropertyName("entries")]
+            public Dictionary<string, MbCacheEntry> Entries { get; set; } = new(StringComparer.Ordinal);
+        }
+
+        private sealed class MbCacheEntry
+        {
+            [JsonPropertyName("release_group_mbid")]
+            public string? ReleaseGroupMBID { get; set; }
+
+            [JsonPropertyName("first_release_date")]
+            public string? FirstReleaseDate { get; set; }
+
+            [JsonPropertyName("title")]
+            public string? Title { get; set; }
+
+            [JsonPropertyName("not_found")]
+            public bool NotFound { get; set; }
+
+            [JsonPropertyName("fetched_at")]
+            public string? FetchedAt { get; set; }
+        }
+
+        private sealed class MusicBrainzInfo
+        {
+            [JsonPropertyName("lookup_key")]
+            public string? LookupKey { get; set; }
+
+            [JsonPropertyName("first_release_date")]
+            public string? FirstReleaseDate { get; set; }
+
+            [JsonPropertyName("release_group_mbid")]
+            public string? ReleaseGroupMBID { get; set; }
+
+            [JsonPropertyName("title")]
+            public string? Title { get; set; }
+
+            [JsonPropertyName("status")]
+            public string Status { get; set; } = "skipped";
+
+            [JsonPropertyName("fetched_at")]
+            public string? FetchedAt { get; set; }
+        }
+
+        // === UI Controls & Models ===
         private sealed class WindmillSpinnerPanel : Control
         {
             private readonly System.Windows.Forms.Timer _timer;
@@ -1567,56 +1825,25 @@ namespace CPulseMinimal
             {
                 DoubleBuffered = true;
                 _timer = new System.Windows.Forms.Timer { Interval = 45 };
-                _timer.Tick += (_, _) =>
-                {
-                    _angleDeg = (_angleDeg + 8f) % 360f;
-                    Invalidate();
-                };
+                _timer.Tick += (_, _) => { _angleDeg = (_angleDeg + 8f) % 360f; Invalidate(); };
             }
 
-            public void ApplyPalette(ThemePalette palette)
-            {
-                _palette = palette;
-                BackColor = palette.Bg;
-                Invalidate();
-            }
-
-            public void StartSpinning()
-            {
-                _angleDeg = 0f;
-                if (!_timer.Enabled)
-                {
-                    _timer.Start();
-                }
-                Invalidate();
-            }
-
-            public void StopSpinning()
-            {
-                if (_timer.Enabled)
-                {
-                    _timer.Stop();
-                }
-            }
+            public void ApplyPalette(ThemePalette palette) { _palette = palette; BackColor = palette.Bg; Invalidate(); }
+            public void StartSpinning() { _angleDeg = 0f; if (!_timer.Enabled) _timer.Start(); Invalidate(); }
+            public void StopSpinning() { if (_timer.Enabled) _timer.Stop(); }
 
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
                 var p = _palette;
-                float cx = Width / 2f;
-                float cy = Height / 2f;
-                float bladeLen = Math.Min(Width, Height) * 0.40f;
-
+                float cx = Width / 2f, cy = Height / 2f, bladeLen = Math.Min(Width, Height) * 0.40f;
                 using var bladeBrush = new SolidBrush(p.Accent);
                 using var hubBrush = new SolidBrush(p.Text);
                 using var borderPen = new Pen(p.Surface, 1f);
-
                 var state = e.Graphics.Save();
                 e.Graphics.TranslateTransform(cx, cy);
                 e.Graphics.RotateTransform(_angleDeg);
-
                 for (int i = 0; i < 4; i++)
                 {
                     e.Graphics.RotateTransform(90f);
@@ -1630,17 +1857,13 @@ namespace CPulseMinimal
                     e.Graphics.FillPolygon(bladeBrush, blade);
                     e.Graphics.DrawPolygon(borderPen, blade);
                 }
-
                 e.Graphics.FillEllipse(hubBrush, -3f, -3f, 6f, 6f);
                 e.Graphics.Restore(state);
             }
 
             protected override void Dispose(bool disposing)
             {
-                if (disposing)
-                {
-                    _timer.Dispose();
-                }
+                if (disposing) _timer.Dispose();
                 base.Dispose(disposing);
             }
         }
@@ -1652,18 +1875,11 @@ namespace CPulseMinimal
             private bool _isEnabledControl = true;
             private ThemePalette _palette = LightPalette;
 
-            public PillToggleButton()
-            {
-                DoubleBuffered = true;
-                Cursor = Cursors.Hand;
-            }
+            public PillToggleButton() { DoubleBuffered = true; Cursor = Cursors.Hand; }
 
             public void SetThemeState(string text, bool isActive, bool isEnabledControl, ThemePalette palette)
             {
-                _text = text;
-                _isActive = isActive;
-                _isEnabledControl = isEnabledControl;
-                _palette = palette;
+                _text = text; _isActive = isActive; _isEnabledControl = isEnabledControl; _palette = palette;
                 Enabled = isEnabledControl;
                 Cursor = isEnabledControl ? Cursors.Hand : Cursors.Default;
                 Invalidate();
@@ -1685,30 +1901,19 @@ namespace CPulseMinimal
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
                 var p = _palette;
                 var rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
                 using var path = CreatePillPath(rect, Height / 2f);
-
                 Color fill = _isActive ? p.Accent : p.Surface;
                 Color border = _isActive ? p.Accent : p.Border;
-                Color text = _isActive
-                    ? Color.White
-                    : (_isEnabledControl ? p.Text : p.Muted);
-
+                Color text = _isActive ? Color.White : (_isEnabledControl ? p.Text : p.Muted);
                 using var fillBrush = new SolidBrush(fill);
                 using var borderPen = new Pen(border, 1f);
                 using var textBrush = new SolidBrush(text);
-
                 e.Graphics.FillPath(fillBrush, path);
                 e.Graphics.DrawPath(borderPen, path);
-
                 using var font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
-                using var sf = new StringFormat
-                {
-                    Alignment = StringAlignment.Center,
-                    LineAlignment = StringAlignment.Center
-                };
+                using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                 e.Graphics.DrawString(_text, font, textBrush, rect, sf);
             }
         }
@@ -1719,30 +1924,15 @@ namespace CPulseMinimal
             private string _valueText = "—";
             private Color _accentColor = LightPalette.Accent;
             private ThemePalette _palette = LightPalette;
-            private bool _isSelected;
-            private bool _isInteractive;
-            private bool _isGuided;
+            private bool _isSelected, _isInteractive, _isGuided;
 
-            public SummaryCardPanel()
-            {
-                DoubleBuffered = true;
-            }
-
-            public void ApplyPalette(ThemePalette palette)
-            {
-                _palette = palette;
-                BackColor = palette.Surface;
-                Invalidate();
-            }
+            public SummaryCardPanel() { DoubleBuffered = true; }
+            public void ApplyPalette(ThemePalette palette) { _palette = palette; BackColor = palette.Surface; Invalidate(); }
 
             public void SetData(string headerText, string valueText, Color accentColor, bool isSelected, bool isInteractive, bool isGuided)
             {
-                _headerText = headerText;
-                _valueText = valueText;
-                _accentColor = accentColor;
-                _isSelected = isSelected;
-                _isInteractive = isInteractive;
-                _isGuided = isGuided;
+                _headerText = headerText; _valueText = valueText; _accentColor = accentColor;
+                _isSelected = isSelected; _isInteractive = isInteractive; _isGuided = isGuided;
                 Cursor = isInteractive ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
@@ -1751,12 +1941,9 @@ namespace CPulseMinimal
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
                 var p = _palette;
                 var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-                Color cardBg = !_isInteractive && !_isSelected
-                    ? p.SubtleSurface
-                    : (_isSelected ? p.SubtleSurface : p.Surface);
+                Color cardBg = !_isInteractive && !_isSelected ? p.SubtleSurface : (_isSelected ? p.SubtleSurface : p.Surface);
                 Color borderCol = _isSelected ? _accentColor : (_isGuided ? p.GuideGlow : p.Border);
                 float borderWidth = (_isSelected || _isGuided) ? 2f : 1f;
                 Color barColor = _isInteractive || _isSelected ? _accentColor : p.Border;
@@ -1764,7 +1951,6 @@ namespace CPulseMinimal
                 using var bgBrush = new SolidBrush(cardBg);
                 using var borderPen = new Pen(borderCol, borderWidth);
                 using var accentBrush = new SolidBrush(barColor);
-
                 e.Graphics.FillRectangle(bgBrush, rect);
                 e.Graphics.DrawRectangle(borderPen, rect);
                 e.Graphics.FillRectangle(accentBrush, 0, 0, _isSelected ? 5 : 3, Height);
@@ -1779,7 +1965,6 @@ namespace CPulseMinimal
                 using var valueFont = new Font("Cascadia Code", 18F, FontStyle.Bold);
                 using var headerBrush = new SolidBrush(_isSelected ? _accentColor : p.Muted);
                 using var valueBrush = new SolidBrush(_isInteractive || _isSelected ? p.Text : p.Muted);
-
                 e.Graphics.DrawString(_headerText, headerFont, headerBrush, new PointF(14, 12));
                 e.Graphics.DrawString(_valueText, valueFont, valueBrush, new PointF(14, 38));
             }
@@ -1810,6 +1995,33 @@ namespace CPulseMinimal
 
             [JsonPropertyName("fs_eval")]
             public HelperFsEvalInfo? FsEval { get; set; }
+
+            [JsonPropertyName("dashboard")]
+            public HelperDashboardInfo? Dashboard { get; set; }
+
+            [JsonPropertyName("audio_tags")]
+            public HelperAudioTagsInfo? AudioTags { get; set; }
+
+            [JsonPropertyName("musicbrainz")]
+            public MusicBrainzInfo? MusicBrainz { get; set; }
+        }
+
+        private sealed class HelperDashboardInfo
+        {
+            [JsonPropertyName("audio_artist")]
+            public string? AudioArtist { get; set; }
+
+            [JsonPropertyName("audio_album")]
+            public string? AudioAlbum { get; set; }
+        }
+
+        private sealed class HelperAudioTagsInfo
+        {
+            [JsonPropertyName("artist")]
+            public string? Artist { get; set; }
+
+            [JsonPropertyName("album")]
+            public string? Album { get; set; }
         }
 
         private sealed class HelperAuditInfo
