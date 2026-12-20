@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.20.0"
-	helperRelease          = "1.02.20.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.02.66.0"
+	helperRelease          = "1.02.66.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -63,6 +62,141 @@ const (
 	RoleMaskHasDur  CameraRoleMask = 1 << 4
 	RoleMaskHasName CameraRoleMask = 1 << 5
 )
+
+type CPulseProfileFile struct {
+	Version int           `json:"version"`
+	Profile CPulseProfile `json:"profile"`
+}
+
+type CPulseProfile struct {
+	BirthYear    int    `json:"birth_year"`
+	AgeReckoning bool   `json:"age_reckoning"`
+	RegionHint   string `json:"region_hint,omitempty"`
+}
+
+type ResolvedAgeProfile struct {
+	Enabled      bool
+	BirthYear    int
+	AgeReckoning bool
+	Source       string
+}
+
+func loadCPulseProfile(customPath string) ResolvedAgeProfile {
+	var candidates []string
+	if strings.TrimSpace(customPath) != "" {
+		candidates = append(candidates, strings.TrimSpace(customPath))
+	}
+	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && strings.TrimSpace(resolved) != "" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(resolved), "cpulse_profile.json"))
+		}
+		candidates = append(candidates, filepath.Join(filepath.Dir(exePath), "cpulse_profile.json"))
+	}
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		candidates = append(candidates, filepath.Join(wd, "cpulse_profile.json"))
+	}
+
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var pf CPulseProfileFile
+		if err := json.Unmarshal(data, &pf); err != nil {
+			continue
+		}
+		if pf.Profile.BirthYear >= 1900 && pf.Profile.BirthYear <= 2100 {
+			return ResolvedAgeProfile{
+				Enabled:      true,
+				BirthYear:    pf.Profile.BirthYear,
+				AgeReckoning: pf.Profile.AgeReckoning,
+				Source:       filepath.Base(p),
+			}
+		}
+	}
+	return ResolvedAgeProfile{}
+}
+
+func resolveReferenceYear(kind string, meta nativeMeta, primeCreate time.Time, fsCreate time.Time) int {
+	if strings.EqualFold(kind, "audio") && len(meta.Year) >= 4 {
+		if yr, err := strconv.Atoi(meta.Year[:4]); err == nil && yr >= 1900 && yr <= 2100 {
+			return yr
+		}
+	}
+	if !primeCreate.IsZero() {
+		yr := primeCreate.Local().Year()
+		if yr >= 1900 && yr <= 2100 {
+			return yr
+		}
+	}
+	if !meta.ShootTime.IsZero() {
+		yr := meta.ShootTime.Local().Year()
+		if yr >= 1900 && yr <= 2100 {
+			return yr
+		}
+	}
+	if !meta.CreateTime.IsZero() {
+		yr := meta.CreateTime.Local().Year()
+		if yr >= 1900 && yr <= 2100 {
+			return yr
+		}
+	}
+	if !fsCreate.IsZero() {
+		yr := fsCreate.Local().Year()
+		if yr >= 1900 && yr <= 2100 {
+			return yr
+		}
+	}
+	return 0
+}
+
+func classifyLifeStage(age int) string {
+	switch {
+	case age < 0:
+		return "pre_birth"
+	case age == 0:
+		return "newborn"
+	case age <= 5:
+		return "toddler"
+	case age <= 11:
+		return "elementary"
+	case age <= 14:
+		return "middle_school"
+	default:
+		return "college"
+	}
+}
+
+func computeAgeMetadata(
+	profile ResolvedAgeProfile,
+	kind string,
+	meta nativeMeta,
+	primeCreate time.Time,
+	fsCreate time.Time,
+) (ageApprox *int, relYear *int, lifeStage string, ageLabel string, ageSource string) {
+	if !profile.Enabled || profile.BirthYear <= 0 {
+		return nil, nil, "", "", ""
+	}
+	refYear := resolveReferenceYear(kind, meta, primeCreate, fsCreate)
+	if refYear <= 0 {
+		return nil, nil, "", "", ""
+	}
+	diff := refYear - profile.BirthYear
+	ry := diff
+	relYear = &ry
+
+	age := diff
+	if profile.AgeReckoning && age >= 0 {
+		age = diff + 1
+	}
+	aa := age
+	ageApprox = &aa
+
+	lifeStage = classifyLifeStage(diff)
+	ageLabel = fmt.Sprintf("%d (%d / %s)", refYear, age, lifeStage)
+	ageSource = profile.Source
+	return ageApprox, relYear, lifeStage, ageLabel, ageSource
+}
 
 type FeatureBadge struct {
 	Code    string `json:"code"`
@@ -184,6 +318,12 @@ type MediaItem struct {
 	Hybrid        *HybridHash       `json:"hybrid_hash,omitempty"`
 	ExtMismatch   bool              `json:"ext_mismatch"`
 	FeatureBadges []FeatureBadge    `json:"feature_badges"`
+	AgeApprox     *int              `json:"age_approx,omitempty"`
+	RelYear       *int              `json:"rel_year,omitempty"`
+	LifeStage     string            `json:"life_stage,omitempty"`
+	AgeLabel      string            `json:"age_label,omitempty"`
+	AgeReckoning  bool              `json:"age_reckoning,omitempty"`
+	AgeSource     string            `json:"age_source,omitempty"`
 	Era2000s      *EraEstimate2000s `json:"era_2000s,omitempty"`
 	Audit         AuditInfo         `json:"audit"`
 	FsEval        FsEvalInfo        `json:"fs_eval"`
@@ -193,6 +333,7 @@ type MediaItem struct {
 	External      ExternalDates     `json:"external"`
 	FS            FsDates           `json:"fs"`
 	Dashboard     DashboardInfo     `json:"dashboard"`
+	MusicBrainz   *MusicBrainzInfo  `json:"musicbrainz,omitempty"`
 }
 
 type CandidateSource string
@@ -271,41 +412,6 @@ var (
 	ffmpegAvailableOnce   sync.Once
 	ffmpegAvailableBin    bool
 	ffmpegAvailablePath   string
-
-	// Precompiled linear-time regular expressions (compiled once at package init)
-	reFilenameFull14 = regexp.MustCompile(`(20\d{2}|19\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)`)
-	reFilenameDate8  = regexp.MustCompile(`(20\d{2}|19\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)`)
-	reEpochMs13      = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{11}|20\d{11})(?:$|[^0-9])`)
-	reEpochSec10     = regexp.MustCompile(`(?:^|[^0-9])(1[5-9]\d{8}|20\d{8})(?:$|[^0-9])`)
-
-	reStartEndPair14 = regexp.MustCompile(
-		`((?:19|20)\d{2})[-_]?([01]\d)[-_. ]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)` +
-			`[^0-9]+` +
-			`((?:19|20)\d{2})[-_]?([01]\d)[-_. ]?([0-3]\d)[T_\s-]?([0-2]\d)[:_.-]?([0-5]\d)[:_.-]?([0-5]\d)`,
-	)
-	reStartEndPair8 = regexp.MustCompile(
-		`((?:19|20)\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)` +
-			`[^0-9]+` +
-			`((?:19|20)\d{2})[-_.]?([01]\d)[-_.]?([0-3]\d)`,
-	)
-
-	reCCTVPattern = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:cctv|nvr|dvr|doorbell|ch\d{1,2})(?:$|[_-]|[^a-z0-9])` +
-			`|` +
-			`(?:^|[/\\_-])(?:hikvision|dahua|axis|hanwha|wisenet|bosch|avigilon|ring|arlo|nest|verkada|reolink|wyze|lorex|amcrest)(?:$|[/\\_-]|\d)`,
-	)
-	reDashcamPattern = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:dashcam|dash_cam|100event|102saved|103parkm|104tlpse|105unsvd)(?:$|[_-]|[^a-z0-9])` +
-			`|` +
-			`(?:^|[/\\_-])(?:garmin|blackvue|vantrue|rexing|nextbase|viofo|thinkware|cobra|rove|samsara|nexar)(?:$|[/\\_-]|\d)` +
-			`|` +
-			`(?:^|[/\\_-])nr\d+(?:$|[_-])` +
-			`|` +
-			`_(?:[0-9]{3})?(?:nf|ef|if|pf|mf|nr|er|ir|pr|mr|f|r|a|b|c)$`,
-	)
-	reWebCamPattern = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:webcam|web_cam|uvc)(?:$|[_-]|[^a-z0-9])`,
-	)
 
 	// 2000年DCF黎明期〜2010年頃までの推定用シグナル
 	reDCF2000sName = regexp.MustCompile(
@@ -557,81 +663,17 @@ func defaultBenefitProfile(kind string) KindBenefitProfile {
 	}
 }
 
-func parseValidYMDHMS(yrS, moS, dyS, hrS, miS, seS string, loc *time.Location) time.Time {
-	yr, err1 := strconv.Atoi(yrS)
-	mo, err2 := strconv.Atoi(moS)
-	dy, err3 := strconv.Atoi(dyS)
-	hr, err4 := strconv.Atoi(hrS)
-	mi, err5 := strconv.Atoi(miS)
-	se, err6 := strconv.Atoi(seS)
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
-		return time.Time{}
-	}
-	if mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mi > 59 || se > 59 {
-		return time.Time{}
-	}
-	return time.Date(yr, time.Month(mo), dy, hr, mi, se, 0, loc)
-}
-
-// detectCameraAndFilenameMask evaluates camera roles (cctv / dashcam / webCam) and start/end filename timestamps.
-func detectCameraAndFilenameMask(kind, filePath, baseNoExt, hwInfo string) (roleMask CameraRoleMask, startT time.Time, endT time.Time) {
-	loc := time.Local
-
-	// 1. Batch capture 14-digit start/end pair
-	if m := reStartEndPair14.FindStringSubmatch(baseNoExt); len(m) == 13 {
-		s := parseValidYMDHMS(m[1], m[2], m[3], m[4], m[5], m[6], loc)
-		e := parseValidYMDHMS(m[7], m[8], m[9], m[10], m[11], m[12], loc)
-		if !s.IsZero() && !e.IsZero() {
-			startT = s
-			endT = e
-			roleMask |= RoleMaskHasPair
-		}
-	}
-
-	// 2. Fallback batch capture 8-digit start/end date pair
-	if startT.IsZero() && endT.IsZero() {
-		if m8 := reStartEndPair8.FindStringSubmatch(baseNoExt); len(m8) == 7 {
-			s := parseValidYMDHMS(m8[1], m8[2], m8[3], "0", "0", "0", loc)
-			e := parseValidYMDHMS(m8[4], m8[5], m8[6], "0", "0", "0", loc)
-			if !s.IsZero() && !e.IsZero() {
-				startT = s
-				endT = e
-				roleMask |= RoleMaskHasPair
-			}
-		}
-	}
-
-	// 3. Camera role classification (scoped to video files)
-	if strings.EqualFold(strings.TrimSpace(kind), "video") {
-		combined := filePath + " " + baseNoExt + " " + hwInfo
-		if reCCTVPattern.MatchString(combined) {
-			roleMask |= RoleMaskCCTV
-		}
-		if reDashcamPattern.MatchString(combined) {
-			roleMask |= RoleMaskDashcam
-		}
-		if reWebCamPattern.MatchString(combined) {
-			roleMask |= RoleMaskWebCam
-		}
-	}
-
-	return roleMask, startT, endT
-}
-
-// buildBenefitProfile adjusts candidate scores linearly using union (U) and intersection (n) masks.
 func buildBenefitProfile(kind string, roleMask CameraRoleMask, hasDur bool) KindBenefitProfile {
 	prof := defaultBenefitProfile(kind)
 	isCam := (roleMask & (RoleMaskCCTV | RoleMaskDashcam | RoleMaskWebCam)) != 0
 	hasName := (roleMask & RoleMaskHasName) != 0
 
-	// Camera role n filename timestamp present -> prioritize filename start over embedded create/shoot tags
 	if isCam && hasName {
 		prof.StartFilenameScore = 115
 		prof.StartCreateScore = 95
 		prof.StartShootScore = 90
 	}
 
-	// Camera/video n actual duration present -> prioritize start+duration over filename end timestamp
 	if isCam && hasDur {
 		prof.EndPlusDurScore = 118
 		prof.EndFilenameScore = 60
@@ -2526,12 +2568,19 @@ func parseID3v2File(f *os.File, size int64, meta *nativeMeta) {
 			}
 		case "TDRC", "TYER":
 			txt := decodeID3Text(fData)
-			if txt != "" && meta.CreateTime.IsZero() {
-				if t := parseExifDateStr(txt); !t.IsZero() {
-					meta.CreateTime = t
-				} else if len(txt) >= 4 {
-					if yr, err := strconv.Atoi(txt[:4]); err == nil && yr >= 1970 && yr <= 2100 {
-						meta.CreateTime = time.Date(yr, 1, 1, 0, 0, 0, 0, time.Local)
+			if txt != "" {
+				if len(txt) >= 4 && meta.Year == "" {
+					if yr, err := strconv.Atoi(txt[:4]); err == nil && yr >= 1900 && yr <= 2100 {
+						meta.Year = txt[:4]
+					}
+				}
+				if meta.CreateTime.IsZero() {
+					if t := parseExifDateStr(txt); !t.IsZero() {
+						meta.CreateTime = t
+					} else if len(txt) >= 4 {
+						if yr, err := strconv.Atoi(txt[:4]); err == nil && yr >= 1970 && yr <= 2100 {
+							meta.CreateTime = time.Date(yr, 1, 1, 0, 0, 0, 0, time.Local)
+						}
 					}
 				}
 			}
@@ -2557,104 +2606,6 @@ func parseID3v2File(f *os.File, size int64, meta *nativeMeta) {
 		}
 		pos += fSize
 	}
-}
-
-func findNonOverlappingMatches(re *regexp.Regexp, s string) [][]int {
-	var out [][]int
-	offset := 0
-	for offset < len(s) {
-		loc := re.FindStringSubmatchIndex(s[offset:])
-		if len(loc) < 4 {
-			break
-		}
-		shifted := make([]int, len(loc))
-		for i, v := range loc {
-			if v >= 0 {
-				shifted[i] = v + offset
-			} else {
-				shifted[i] = -1
-			}
-		}
-		out = append(out, shifted)
-		nextOffset := shifted[3]
-		if nextOffset <= offset {
-			nextOffset = offset + 1
-		}
-		offset = nextOffset
-	}
-	return out
-}
-
-func parseFilenameTimes(baseName string) (time.Time, time.Time) {
-	loc := time.Local
-	type indexedTime struct {
-		pos int
-		t   time.Time
-	}
-	var indexed []indexedTime
-
-	for _, m := range findNonOverlappingMatches(reFilenameFull14, baseName) {
-		t := parseValidYMDHMS(
-			baseName[m[2]:m[3]],
-			baseName[m[4]:m[5]],
-			baseName[m[6]:m[7]],
-			baseName[m[8]:m[9]],
-			baseName[m[10]:m[11]],
-			baseName[m[12]:m[13]],
-			loc,
-		)
-		if !t.IsZero() {
-			indexed = append(indexed, indexedTime{pos: m[0], t: t})
-		}
-	}
-
-	if len(indexed) == 0 {
-		for _, m := range findNonOverlappingMatches(reFilenameDate8, baseName) {
-			t := parseValidYMDHMS(
-				baseName[m[2]:m[3]],
-				baseName[m[4]:m[5]],
-				baseName[m[6]:m[7]],
-				"0", "0", "0",
-				loc,
-			)
-			if !t.IsZero() {
-				indexed = append(indexed, indexedTime{pos: m[0], t: t})
-			}
-		}
-	}
-
-	if len(indexed) == 0 {
-		for _, m := range findNonOverlappingMatches(reEpochMs13, baseName) {
-			if ms, err := strconv.ParseInt(baseName[m[2]:m[3]], 10, 64); err == nil {
-				sec := ms / 1000
-				nsec := (ms % 1000) * int64(time.Millisecond)
-				t := time.Unix(sec, nsec).In(loc)
-				indexed = append(indexed, indexedTime{pos: m[0], t: t})
-			}
-		}
-	}
-
-	if len(indexed) == 0 {
-		for _, m := range findNonOverlappingMatches(reEpochSec10, baseName) {
-			if sec, err := strconv.ParseInt(baseName[m[2]:m[3]], 10, 64); err == nil {
-				t := time.Unix(sec, 0).In(loc)
-				indexed = append(indexed, indexedTime{pos: m[0], t: t})
-			}
-		}
-	}
-
-	if len(indexed) == 0 {
-		return time.Time{}, time.Time{}
-	}
-	sort.Slice(indexed, func(i, j int) bool {
-		return indexed[i].pos < indexed[j].pos
-	})
-	first := indexed[0].t
-	if len(indexed) == 1 {
-		return first, time.Time{}
-	}
-	last := indexed[len(indexed)-1].t
-	return first, last
 }
 
 type XxHashValue struct {
@@ -2989,6 +2940,8 @@ func processSingleFile(
 	doHybrid bool,
 	selfContained bool,
 	extSem chan struct{},
+	mb *mbClient,
+	profile ResolvedAgeProfile,
 ) MediaItem {
 	fileName := filepath.Base(filePath)
 	ext := filepath.Ext(fileName)
@@ -3065,6 +3018,24 @@ func processSingleFile(
 				parseID3v2File(f, info.Size(), &meta)
 				parseMP3AudioHeader(f, info.Size(), &meta)
 			}
+			// MP3-only delimiter filename fallback (fills missing Artist/Album/Title/Track/Year only)
+			if fnMeta := parseMP3ArtistAlbumTitle(fileName); fnMeta.Matched {
+				if meta.Artist == "" && fnMeta.Artist != "" {
+					meta.Artist = fnMeta.Artist
+				}
+				if meta.Album == "" && fnMeta.Album != "" {
+					meta.Album = fnMeta.Album
+				}
+				if meta.Title == "" && fnMeta.Title != "" {
+					meta.Title = fnMeta.Title
+				}
+				if meta.TrackNumber == "" && fnMeta.Track != "" {
+					meta.TrackNumber = formatTrackNumber(fnMeta.Track)
+				}
+				if meta.Year == "" && fnMeta.Year != "" {
+					meta.Year = fnMeta.Year
+				}
+			}
 		}
 
 		if !fast {
@@ -3100,7 +3071,6 @@ func processSingleFile(
 	if meta.Composer != "" {
 		addBadge("COMPOSER:"+meta.Composer, fmt.Sprintf("Composer: %s", meta.Composer))
 	}
-
 	if !selfContained && !fast && (kind == "image" || kind == "video" || kind == "audio") {
 		if etOk, etPath := hasExiftool(); etOk && isExiftoolFolderReady(etPath) {
 			extSem <- struct{}{}
@@ -3214,6 +3184,14 @@ func processSingleFile(
 		tol,
 	)
 
+	ageApprox, relYear, lifeStage, ageLabel, ageSource := computeAgeMetadata(
+		profile,
+		kind,
+		meta,
+		primeCreate,
+		fsCreate,
+	)
+
 	resStr := "n/a"
 	if meta.Width > 0 && meta.Height > 0 {
 		resStr = fmt.Sprintf("%dx%d", meta.Width, meta.Height)
@@ -3302,9 +3280,21 @@ func processSingleFile(
 	meta.AudioTags.TrackNumber = meta.TrackNumber
 	meta.AudioTags.Composer = meta.Composer
 	meta.AudioTags.Lyricist = meta.Lyricist
+
+	var mbInfo *MusicBrainzInfo
+	if mb != nil {
+		if meta.Artist != "" && meta.Album != "" {
+			mbInfo = mb.Lookup(ctx, meta.Artist, meta.Album)
+			addBadge("RO", "Read-Only Audit: original file untouched (hash preserved)")
+		} else {
+			mbInfo = &MusicBrainzInfo{Status: "skipped"}
+		}
+	}
+
 	meta.AudioTags.Badges = badges
 
 	return MediaItem{
+		MusicBrainz:   mbInfo,
 		FileName:      fileName,
 		FullName:      filePath,
 		Path:          filePath,
@@ -3313,6 +3303,12 @@ func processSingleFile(
 		Hybrid:        hybridVal,
 		ExtMismatch:   mismatch,
 		FeatureBadges: badges,
+		AgeApprox:     ageApprox,
+		RelYear:       relYear,
+		LifeStage:     lifeStage,
+		AgeLabel:      ageLabel,
+		AgeReckoning:  profile.AgeReckoning,
+		AgeSource:     ageSource,
 		Era2000s:      eraEstPtr,
 		Audit: AuditInfo{
 			SchemaVersion: helperSchemaVersion,
@@ -3484,6 +3480,9 @@ func main() {
 	hybridFlag := flag.Bool("hybrid", false, "Compute Hybrid hash (SHA-256 for media, XXHash64 for others)")
 	selfContainedFlag := flag.Bool("self-contained", false, "Disable external helper binaries (exiftool/ffprobe/ffmpeg)")
 	versionFlag := flag.Bool("version", false, "Print helper version and exit")
+	mbFlag := flag.Bool("musicbrainz", false, "Fetch first-release-date from MusicBrainz (Read-Only; uses mb_cache.json)")
+	mbCacheFlag := flag.String("mb-cache", "", "Optional custom path for MusicBrainz JSON cache file")
+	profileFlag := flag.String("profile", "", "Optional custom path for cpulse_profile.json")
 	flag.Parse()
 	tol := *toleranceFlag
 	if tol < 0 {
@@ -3563,6 +3562,17 @@ func main() {
 
 	extSem := make(chan struct{}, defaultExternalProcs)
 	ctx := context.Background()
+	profile := loadCPulseProfile(*profileFlag)
+
+	var mb *mbClient
+	if *mbFlag {
+		mb = newMBClient(*mbCacheFlag)
+		defer func() {
+			if err := mb.Flush(); err != nil {
+				fmt.Fprintf(os.Stderr, "MB WARN: final flush failed: %v\n", err)
+			}
+		}()
+	}
 
 	seqPath := resolveSeqFilePath()
 	lastSeq, err := loadLastSeq(seqPath)
@@ -3630,6 +3640,8 @@ func main() {
 					*hybridFlag,
 					*selfContainedFlag,
 					extSem,
+					mb,
+					profile,
 				)
 				item.ScanSeq = nextSeq
 				results[t.index] = item
