@@ -413,6 +413,9 @@ var (
 	ffmpegAvailableBin    bool
 	ffmpegAvailablePath   string
 
+	heicDebugEnabled atomic.Bool
+	heicLogMu        sync.Mutex
+
 	// 2000年DCF黎明期〜2010年頃までの推定用シグナル
 	reDCF2000sName = regexp.MustCompile(
 		`(?i)^(?:IMG|DSC|DSCF|DSCN|PICT|MVI|MOV)_[0-9]{3,5}\.[A-Z0-9]+$`,
@@ -423,6 +426,15 @@ var (
 	era2000sStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	era2010sEnd   = time.Date(2010, 12, 31, 23, 59, 59, 0, time.UTC)
 )
+
+func heicDbgf(format string, args ...any) {
+	if !heicDebugEnabled.Load() {
+		return
+	}
+	heicLogMu.Lock()
+	defer heicLogMu.Unlock()
+	fmt.Fprintf(os.Stderr, "HEIC_DBG "+format+"\n", args...)
+}
 
 func isPost2010Year(t time.Time) bool {
 	if t.IsZero() {
@@ -1119,6 +1131,8 @@ func parseTIFFBytes(tiff []byte, meta *nativeMeta) {
 		}
 	}
 	parseIFD(ifd0Off, 0)
+	heicDbgf("tiff_parsed cam=%q sw=%q shoot=%s create=%s gps=%v",
+		meta.CameraModel, meta.EditingSoftware, formatLocalTime(meta.ShootTime), formatLocalTime(meta.CreateTime), meta.HasGPS)
 }
 
 func findTIFFHeader(buf []byte) int {
@@ -1289,7 +1303,7 @@ func parseJPEGFile(f *os.File, size int64, meta *nativeMeta) {
 	}
 	buf := make([]byte, readLen)
 	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return
 	}
 	buf = buf[:n]
@@ -1344,7 +1358,7 @@ func parsePNGFile(f *os.File, size int64, meta *nativeMeta) {
 	}
 	buf := make([]byte, readLen)
 	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.ErrUnexpectedEOF {
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return
 	}
 	buf = buf[:n]
@@ -1402,11 +1416,13 @@ type heicItemExtent struct {
 }
 
 type heicMetaState struct {
-	metaBaseOffset int64
-	exifItemIDs    map[uint32]bool
-	itemExtents    map[uint32][]heicItemExtent
-	bestW          int
-	bestH          int
+	debug            bool
+	metaBaseOffset   int64
+	idatPayloadStart int64
+	exifItemIDs      map[uint32]bool
+	itemExtents      map[uint32][]heicItemExtent
+	bestW            int
+	bestH            int
 }
 
 func readUintN(buf []byte, off int, n int) (uint64, bool) {
@@ -1443,6 +1459,8 @@ func parseHEICIinfBox(buf []byte, state *heicMetaState) {
 	if entryCount > 4096 {
 		entryCount = 4096
 	}
+	var foundIDs []uint32
+	var dbgEntries []string
 	for i := 0; i < entryCount && off+8 <= len(buf); i++ {
 		eSize := int(binary.BigEndian.Uint32(buf[off : off+4]))
 		if eSize < 12 || off+eSize > len(buf) {
@@ -1452,21 +1470,39 @@ func parseHEICIinfBox(buf []byte, state *heicMetaState) {
 			infVer := buf[off+8]
 			var itemID uint32
 			var typeOff int
-			if infVer == 2 && off+14 <= len(buf) {
+			if infVer == 2 && off+16 <= len(buf) {
 				itemID = uint32(binary.BigEndian.Uint16(buf[off+12 : off+14]))
-				typeOff = off + 14
-			} else if infVer >= 3 && off+16 <= len(buf) {
-				itemID = binary.BigEndian.Uint32(buf[off+12 : off+16])
 				typeOff = off + 16
+			} else if infVer >= 3 && off+18 <= len(buf) {
+				itemID = binary.BigEndian.Uint32(buf[off+12 : off+16])
+				typeOff = off + 18
 			}
 			if itemID > 0 && typeOff+4 <= off+eSize {
-				iType := strings.ToLower(string(buf[typeOff : typeOff+4]))
+				rawType := string(buf[typeOff : typeOff+4])
+				iType := strings.ToLower(rawType)
 				if iType == "exif" {
 					state.exifItemIDs[itemID] = true
+					foundIDs = append(foundIDs, itemID)
+				}
+				if state.debug {
+					name := ""
+					if typeOff+5 <= off+eSize {
+						nameSlice := buf[typeOff+4 : off+eSize]
+						if z := bytes.IndexByte(nameSlice, 0); z >= 0 {
+							nameSlice = nameSlice[:z]
+						}
+						name = string(nameSlice)
+					}
+					if iType != "hvc1" && iType != "grid" && iType != "thmb" {
+						dbgEntries = append(dbgEntries, fmt.Sprintf("%d:%s(%q)", itemID, rawType, name))
+					}
 				}
 			}
 		}
 		off += eSize
+	}
+	if state.debug {
+		heicDbgf("iinf ver=%d entries=%d exif_ids=%v notable=%v", ver, entryCount, foundIDs, dbgEntries)
 	}
 }
 
@@ -1575,9 +1611,17 @@ func parseHEICIlocBox(buf []byte, state *heicMetaState) {
 			var absOff int64
 			switch constrMethod {
 			case 1:
-				absOff = state.metaBaseOffset + int64(baseOff+extOff)
+				base := state.idatPayloadStart
+				if base == 0 {
+					base = state.metaBaseOffset
+				}
+				absOff = base + int64(baseOff+extOff)
 			default:
 				absOff = int64(baseOff + extOff)
+			}
+			if state.debug && state.exifItemIDs[itemID] {
+				heicDbgf("iloc item=%d constr=%d baseOff=%d extOff=%d extLen=%d metaBase=%d idatStart=%d absOff=%d",
+					itemID, constrMethod, baseOff, extOff, extLen, state.metaBaseOffset, state.idatPayloadStart, absOff)
 			}
 			if absOff > 0 && extLen > 0 && extLen <= 16*1024*1024 {
 				exts = append(exts, heicItemExtent{offset: absOff, length: int64(extLen)})
@@ -1591,6 +1635,7 @@ func parseHEICIlocBox(buf []byte, state *heicMetaState) {
 
 func parseHEICExifBuffer(buf []byte, meta *nativeMeta) {
 	if len(buf) < 8 {
+		heicDbgf("exif_buf too short len=%d", len(buf))
 		return
 	}
 	tiffIdx := -1
@@ -1601,6 +1646,11 @@ func parseHEICExifBuffer(buf []byte, meta *nativeMeta) {
 			break
 		}
 	}
+	headLen := len(buf)
+	if headLen > 16 {
+		headLen = 16
+	}
+	heicDbgf("exif_buf len=%d tiffIdx=%d head_hex=%x", len(buf), tiffIdx, buf[:headLen])
 	if tiffIdx >= 0 {
 		parseTIFFBytes(buf[tiffIdx:], meta)
 	}
@@ -1645,9 +1695,20 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 				childStart += 4
 				if state != nil {
 					state.metaBaseOffset = payloadStart
+					if state.debug {
+						heicDbgf("meta pos=%d payloadStart=%d childStart=%d size=%d", pos, payloadStart, childStart, boxSize)
+					}
 				}
 			}
 			parseHEICBoxesWithState(f, childStart, payloadEnd, depth+1, meta, state)
+
+		case "idat":
+			if state != nil {
+				state.idatPayloadStart = payloadStart
+				if state.debug {
+					heicDbgf("idat pos=%d payloadStart=%d size=%d", pos, payloadStart, boxSize)
+				}
+			}
 
 		case "iinf":
 			bodyLen := payloadEnd - payloadStart
@@ -1692,6 +1753,7 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 			if bodyLen >= 8 && bodyLen <= 16*1024*1024 {
 				buf := make([]byte, bodyLen)
 				if _, err := io.ReadFull(f, buf); err == nil {
+					heicDbgf("box_exif pos=%d len=%d", payloadStart, bodyLen)
 					parseHEICExifBuffer(buf, meta)
 				}
 			}
@@ -1702,27 +1764,44 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 }
 
 func parseHEICBoxes(f *os.File, start int64, end int64, depth int, meta *nativeMeta) {
+	dbg := heicDebugEnabled.Load()
 	state := &heicMetaState{
+		debug:       dbg,
 		exifItemIDs: make(map[uint32]bool),
 		itemExtents: make(map[uint32][]heicItemExtent),
+	}
+	if dbg {
+		heicDbgf("start file=%q range=%d..%d", f.Name(), start, end)
 	}
 	parseHEICBoxesWithState(f, start, end, depth, meta, state)
 	if state.bestW > 0 && state.bestH > 0 {
 		meta.Width = state.bestW
 		meta.Height = state.bestH
 	}
+	if dbg {
+		heicDbgf("summary best=%dx%d exif_ids=%d idat_start=%d meta_base=%d",
+			state.bestW, state.bestH, len(state.exifItemIDs), state.idatPayloadStart, state.metaBaseOffset)
+	}
 	for itemID := range state.exifItemIDs {
 		exts := state.itemExtents[itemID]
+		if dbg {
+			heicDbgf("resolve exif_id=%d extents=%d", itemID, len(exts))
+		}
 		for _, ext := range exts {
 			if ext.length < 8 || ext.length > 16*1024*1024 {
+				heicDbgf("skip ext id=%d off=%d len=%d", itemID, ext.offset, ext.length)
 				continue
 			}
 			if _, err := f.Seek(ext.offset, io.SeekStart); err != nil {
+				heicDbgf("seek_err id=%d off=%d err=%v", itemID, ext.offset, err)
 				continue
 			}
 			buf := make([]byte, ext.length)
-			if _, err := io.ReadFull(f, buf); err == nil {
-				parseHEICExifBuffer(buf, meta)
+			if n, err := io.ReadFull(f, buf); err == nil {
+				heicDbgf("read_ok id=%d off=%d n=%d", itemID, ext.offset, n)
+				parseHEICExifBuffer(buf[:n], meta)
+			} else {
+				heicDbgf("read_err id=%d off=%d len=%d err=%v", itemID, ext.offset, ext.length, err)
 			}
 		}
 	}
@@ -3483,7 +3562,9 @@ func main() {
 	mbFlag := flag.Bool("musicbrainz", false, "Fetch first-release-date from MusicBrainz (Read-Only; uses mb_cache.json)")
 	mbCacheFlag := flag.String("mb-cache", "", "Optional custom path for MusicBrainz JSON cache file")
 	profileFlag := flag.String("profile", "", "Optional custom path for cpulse_profile.json")
+	debugHEICFlag := flag.Bool("debug-heic", false, "Emit HEIC/HEIF box & Exif debug logs to stderr")
 	flag.Parse()
+	heicDebugEnabled.Store(*debugHEICFlag)
 	tol := *toleranceFlag
 	if tol < 0 {
 		tol = 0
