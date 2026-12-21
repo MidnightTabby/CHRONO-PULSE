@@ -32,8 +32,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.02.61.0"
-$ScriptRelease = "1.02.61.0"
+$ScriptVersion = "1.02.72.0"
+$ScriptRelease = "1.02.72.0"
 
 function Get-MajorVersionNumber {
     param([string]$VersionText)
@@ -621,6 +621,13 @@ function Format-NameParsedCell([string]$DtStr, [string]$RefDtStr, [string]$ClsPr
 function Format-TextOrNaCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val) -or $Val.Trim() -eq "-") {
         return "<span class='na-val'>n/a</span>"
+    }
+    return Html-Enc $Val.Trim()
+}
+
+function Format-AudioTagCell([string]$Val) {
+    if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val) -or $Val.Trim() -eq "-") {
+        return ""
     }
     return Html-Enc $Val.Trim()
 }
@@ -1397,10 +1404,11 @@ try {
         $end = [Math]::Min($offset + $BatchSize - 1, $rawRecords.Count - 1)
         $chunk = $rawRecords[$offset..$end]
         $converted = Convert-RawStructBatch -BatchRecords $chunk
-        foreach ($c in $converted) { [void]$normalized.Add($c) }
+        foreach ($c in @($converted)) { [void]$normalized.Add($c) }
         $pct = [int][Math]::Min(100, [Math]::Round((($end + 1) / [Math]::Max(1, $rawRecords.Count)) * 100))
         Write-Progress -Activity "CHRONO-PULSE $helperVerText (Batch=$BatchSize)" -Status "$($end + 1) / $($rawRecords.Count)" -PercentComplete $pct
     }
+
     Write-Progress -Activity "CHRONO-PULSE $helperVerText" -Completed
 
     $items = $normalized.ToArray()
@@ -1410,10 +1418,9 @@ try {
     foreach ($dbgIt in $items) {
         Write-MpLog -Stage "ROW_MAP" -Message "File=$($dbgIt.file_name) | Sync=$($dbgIt.sync_status) | CandC=$($dbgIt.prime_candidate_created) | MbRel=$($dbgIt.mb_first_release_date) | TagS=$($dbgIt.tag_shooting_dt) | TagC=$($dbgIt.tag_create_dt) | ExtC=$($dbgIt.ext_create_dt) | ExtM=$($dbgIt.ext_modify_dt) | FsC=$($dbgIt.fs_created_dt) | FsM=$($dbgIt.fs_modified_dt)" -Level "DEBUG"
     }
-    $mbLitClass = if ($MusicBrainz.IsPresent) { " is-lit" } else { " is-unlit" }
     $locked = 0; $partial = 0; $drift = 0
     $badgeItems = 0; $gpsItems = 0; $mismatchItems = 0; $audioItems = 0; $sha256Items = 0
-    $mpBadgeCount = 0; $etBadgeCount = 0; $fpBadgeCount = 0; $fmBadgeCount = 0; $itBadgeCount = 0
+    $mpBadgeCount = 0; $etBadgeCount = 0; $fpBadgeCount = 0; $fmBadgeCount = 0; $itBadgeCount = 0; $mbBadgeCount = 0
     $typeFmtCounts = @{}
     $kindCounts = @{}
     $yearCounts = @{}
@@ -1453,6 +1460,7 @@ try {
         }
         $hasMm = $false
         $hasAudioB = $false
+        $hasMb = (-not [string]::IsNullOrWhiteSpace($it.mb_first_release_date)) -and (-not (Test-IsNaOrUnknown $it.mb_first_release_date))
         foreach ($b in @($it.badges)) {
             if ($null -eq $b) { continue }
             $bUp = ([string]$b.Code).ToUpperInvariant()
@@ -1462,9 +1470,11 @@ try {
             if ($bUp -eq "FFPROBE") { $fpBadgeCount++ }
             if ($bUp -eq "FFMPEG") { $fmBadgeCount++ }
             if ($bUp -eq "ITEXTSHARP") { $itBadgeCount++ }
+            if ($bUp -eq "MUSICBRAINZ" -or $bUp -eq "MB") { $hasMb = $true }
             if ($bUp -eq "AUDIO") { $hasAudioB = $true }
             if ($bUp -eq "SHA256") { $sha256Items++ }
         }
+        if ($hasMb) { $mbBadgeCount++ }
         if ($it.has_gps) { $gpsItems++ }
         if ($hasMm) { $mismatchItems++ }
         if ($hasAudioB -or $tfKind -eq "audio") { $audioItems++ }
@@ -1607,8 +1617,11 @@ try {
     [void]$topGroupRow.Add((Tsv-Clean $grpResolvedDate)); [void]$topGroupRow.Add("")
     [void]$subColRow.Add((Tsv-Clean $colCreated));        [void]$subColRow.Add((Tsv-Clean $colModified))
 
-    [void]$topGroupRow.Add((Tsv-Clean $grpEmbeddedTag)); [void]$topGroupRow.Add(""); [void]$topGroupRow.Add("")
-    [void]$subColRow.Add((Tsv-Clean $colMbRelease));     [void]$subColRow.Add((Tsv-Clean $colCaptured)); [void]$subColRow.Add((Tsv-Clean $colCreated))
+    [void]$topGroupRow.Add((Tsv-Clean $grpMusicBrainz))
+    [void]$subColRow.Add((Tsv-Clean $colReleased))
+
+    [void]$topGroupRow.Add((Tsv-Clean $grpEmbeddedTag)); [void]$topGroupRow.Add("")
+    [void]$subColRow.Add((Tsv-Clean $colCaptured));      [void]$subColRow.Add((Tsv-Clean $colCreated))
 
     [void]$topGroupRow.Add((Tsv-Clean $grpNameParsed)); [void]$topGroupRow.Add("")
     [void]$subColRow.Add((Tsv-Clean $colCreated));      [void]$subColRow.Add((Tsv-Clean $colModified))
@@ -1814,7 +1827,33 @@ try {
     $fmStatusPill = New-StatusHelperPill "ffmpeg"       "meta-badge-fast"      $fmBadgeCount $fmInfo
     $etStatusPill = New-StatusHelperPill "exiftool"     "meta-badge-audio"     $etBadgeCount $etInfo
     $itStatusPill = New-StatusHelperPill "itextsharp"   "meta-badge-batch"     $itBadgeCount $itInfo
+    $mbInfo = Build-ToolBadgeInfo -BaseTip "MusicBrainz release lookup" -CandidateNames @() -AlwaysLitOnHelper $false
+    # 1. 集計変数の初期化（$mpBadgeCount などの近く）
 
+
+    # 2. foreach ($it in $items) ループ内の集計処理に追加
+    $hasMb = (-not [string]::IsNullOrWhiteSpace($it.mb_first_release_date)) -and (-not (Test-IsNaOrUnknown $it.mb_first_release_date))
+    foreach ($b in @($it.badges)) {
+        if ($null -eq $b) { continue }
+        $bUp = ([string]$b.Code).ToUpperInvariant()
+        if ($bUp -eq "MUSICBRAINZ" -or $bUp -eq "MB") { $hasMb = $true }
+        # ...既存の集計処理...
+    }
+    if ($hasMb) { $mbBadgeCount++ }
+
+    # 3. $mbStatusPill の生成部分を置換
+    $mbLit = $MusicBrainz.IsPresent -or ($mbBadgeCount -gt 0)
+    $mbInfo = [PSCustomObject]@{
+        Tooltip  = if ($MusicBrainz.IsPresent) {
+            "MusicBrainz release lookup (enabled)`nMatched items: $mbBadgeCount"
+        } else {
+            "MusicBrainz release lookup (disabled; pass -MusicBrainz)"
+        }
+        Lit      = $mbLit
+        Detected = $mbLit
+        Path     = if ($mbLit) { "MusicBrainz API" } else { "" }
+    }
+    $mbStatusPill = New-StatusHelperPill "musicbrainz" "meta-badge-violet" $mbBadgeCount $mbInfo
     $drawerBodyHtml = "<div class='drawer-meta-line'>Target: <span class='target-inline' title='$(Html-Enc $resolvedTarget)'>$(Html-Enc $resolvedTarget)</span> | $(Html-Enc (T 'Items')): <span id='metaItemsCount'>$totalFormatted</span> | $(Html-Enc (T 'Elapsed')): ${elapsedSecDisplay}s (${perFileSecDisplay}s/file)</div>" +
         "<div class='meta-row3'>" +
         "<span class='meta-mp-group' title='CHRONO-PULSE HELPER'><span class='meta-badge meta-badge-mp is-lit'>$(Html-Enc $mpVerShort)</span></span>" +
@@ -1827,9 +1866,8 @@ try {
         "<span class='meta-pair'><span class='meta-badge meta-badge-workers is-lit'>workers</span><span class='meta-badge-val'>$Workers</span></span>" +
         "</div>" +
         "<div class='meta-row4'>" +
-            $mpStatusPill + $fpStatusPill + $fmStatusPill + $etStatusPill + $itStatusPill +
-            "</div>" +
-            "<span class='meta-badge meta-badge-sha256$mbLitClass'>musicbrainz</span>"
+            $mpStatusPill + $fpStatusPill + $fmStatusPill + $etStatusPill + $itStatusPill + $mbStatusPill +
+        "</div>"
 
         $kindOptionsSb = [System.Text.StringBuilder]::new()
     [void]$kindOptionsSb.AppendLine("<option value=''>$(Html-Enc (T 'ALL KIND')) ($total)</option>")
@@ -1936,8 +1974,6 @@ try {
     $jsRawHelperJsonB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($rawHelperJsonContent))
     $jsFullTsvB64       = [Convert]::ToBase64String($utf8NoBom.GetBytes($fullTsvContent))
     $docTitleStamp      = Get-Date -Format "yyyy-MM-dd_HHmmss"
-
-    $audioGroupColspan = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
 
     $bridgePort = 0
     $bridgeToken = ""
@@ -2134,7 +2170,7 @@ $kindOptionsHtml    </select>
       <th class="sticky-col c-st"></th>
       <th class="grp-accent-red" colspan="2">$(Html-Enc $grpResolvedDate)</th>
       <th class="grp-accent-red-orange" colspan="1">$(Html-Enc $grpMusicBrainz)</th>
-      <th class="grp-accent-orange" colspan="3">$(Html-Enc $grpEmbeddedTag)</th>
+      <th class="grp-accent-orange" colspan="2">$(Html-Enc $grpEmbeddedTag)</th>
       <th class="grp-accent-yellow" colspan="2">$(Html-Enc $grpNameParsed)</th>
       <th class="grp-accent-green" colspan="2">$(Html-Enc $grpFileSystem)</th>
       <th class="grp-accent-blue dash-only" colspan="4">$(Html-Enc $grpGeneral)</th>
@@ -2149,7 +2185,6 @@ $kindOptionsHtml    </select>
       <th>$(Html-Enc $colCreated)</th>
       <th>$(Html-Enc $colModified)</th>
       <th>$(Html-Enc $colReleased)</th>
-      <th>$(Html-Enc $colMbRelease)</th>
       <th>$(Html-Enc $colCaptured)</th>
       <th>$(Html-Enc $colCreated)</th>
       <th>$(Html-Enc $colCreated)</th>
@@ -2291,12 +2326,12 @@ $kindOptionsHtml    </select>
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioDbCell $it.peak_db $it.audio_flag)).AppendLine("</td>")
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-GainAdjustCell $it.gain_db)).AppendLine("</td>")
             }
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_artist)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_album)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_tracknumber)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_title)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_composer)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_lyricist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_artist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_album)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_tracknumber)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_title)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_composer)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_lyricist)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_progressive)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_cfr)).AppendLine("</td>")
@@ -2317,12 +2352,12 @@ $kindOptionsHtml    </select>
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioDbCell $it.peak_db $it.audio_flag)).AppendLine("</td>")
                 [void]$sb.Append("<td class='dash-only'>").Append((Format-GainAdjustCell $it.gain_db)).AppendLine("</td>")
             }
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_artist)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_album)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_tracknumber)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_title)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_composer)).AppendLine("</td>")
-            [void]$sb.Append("<td class='dash-only'>").Append((Format-TextOrNaCell $it.audio_lyricist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_artist)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_album)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_tracknumber)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_title)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_composer)).AppendLine("</td>")
+            [void]$sb.Append("<td class='dash-only'>").Append((Format-AudioTagCell $it.audio_lyricist)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_progressive)).AppendLine("</td>")
             [void]$sb.Append("<td class='dash-only'>").Append((Format-YtBoolCell $it.yt_cfr)).AppendLine("</td>")
@@ -2457,7 +2492,6 @@ $previewStageHtml
   var endpointTooltip = document.getElementById("endpointTooltip");
   var livePreviewBox = document.getElementById("livePreviewBox");
   var livePreviewTitle = document.getElementById("livePreviewTitle");
-  var liveExplorerSelectBtn = document.getElementById("liveExplorerSelectBtn");
   var liveClearFileBtn = document.getElementById("liveClearFileBtn");
   var livePreviewStatus = document.getElementById("livePreviewStatus");
   var livePreviewStage = document.getElementById("livePreviewStage");
@@ -2712,17 +2746,16 @@ $previewStageHtml
     var pCreateTxt = cells[2] ? normalizeText(cells[2].textContent) : "";
     var pModTxt    = cells[3] ? normalizeText(cells[3].textContent) : "";
     var mbRelTxt   = cells[4] ? normalizeText(cells[4].textContent) : "";
-    var RELEASED   = cells[5] ? normalizeText(cells[5].textContent) : "";
-    var tShootTxt  = cells[6] ? normalizeText(cells[6].textContent) : "";
-    var tCreateTxt = cells[7] ? normalizeText(cells[7].textContent) : "";
-    var eCreateTxt = cells[8] ? normalizeText(cells[8].textContent) : "";
-    var eModTxt    = cells[9] ? normalizeText(cells[9].textContent) : "";
-    var fCreateTxt = cells[10] ? normalizeText(cells[10].textContent) : "";
-    var fModTxt    = cells[11] ? normalizeText(cells[11].textContent) : "";
+    var tShootTxt  = cells[5] ? normalizeText(cells[5].textContent) : "";
+    var tCreateTxt = cells[6] ? normalizeText(cells[6].textContent) : "";
+    var eCreateTxt = cells[7] ? normalizeText(cells[7].textContent) : "";
+    var eModTxt    = cells[8] ? normalizeText(cells[8].textContent) : "";
+    var fCreateTxt = cells[9] ? normalizeText(cells[9].textContent) : "";
+    var fModTxt    = cells[10] ? normalizeText(cells[10].textContent) : "";
 
-    var typeFmtTxt = cells[12] ? normalizeText(cells[12].textContent) : "";
-    var sizeTxt    = cells[14] ? normalizeText(cells[14].textContent) : "";
-    var durTxt     = cells[15] ? normalizeText(cells[15].textContent) : "";
+    var typeFmtTxt = cells[11] ? normalizeText(cells[11].textContent) : "";
+    var sizeTxt    = cells[13] ? normalizeText(cells[13].textContent) : "";
+    var durTxt     = cells[14] ? normalizeText(cells[14].textContent) : "";
 
     var dtRef = mbRelTxt || pCreateTxt || fModTxt || fCreateTxt || tShootTxt || eCreateTxt || "";
     var yr = "n/a";
@@ -2786,31 +2819,46 @@ $previewStageHtml
     }
   })();
 
-  function renderTop5BarList(targetEl, countsObj, isChart) {
-    if (!targetEl) return;
-    var entries = Object.keys(countsObj).map(function (k) { return [k, countsObj[k]]; });
-    entries.sort(function (a, b) {
-      if (b[1] !== a[1]) return b[1] - a[1];
-      return String(a[0]).localeCompare(String(b[0]));
-    });
-    var top5 = entries.slice(0, 5);
-    if (top5.length === 0) {
-      targetEl.innerHTML = "<div class='top5-bar-empty'>" + escHtml(t("NO_ITEMS")) + "</div>";
-      return;
+  function formatAgeMetaLabel(ageObj) {
+      if (!ageObj) return "";
+      if (typeof ageObj === "string") return ageObj;
+      var yr = ageObj.rel_year != null ? ageObj.rel_year : (ageObj.year != null ? ageObj.year : "");
+      var age = ageObj.age_approx != null ? ageObj.age_approx : (ageObj.age != null ? ageObj.age : "");
+      var stageRaw = String(ageObj.life_stage || ageObj.stage || "").trim();
+      var stage = stageRaw ? (stageRaw.charAt(0).toUpperCase() + stageRaw.slice(1).replace(/_/g, " ")) : "";
+      var head = (yr !== "" && age !== "") ? (yr + " (" + age + ")") : (yr !== "" ? String(yr) : "");
+      return (head + (stage ? " " + stage : "")).trim();
     }
-    var maxVal = Math.max.apply(null, top5.map(function (x) { return x[1]; }));
-    if (maxVal <= 0) maxVal = 1;
-    var fillCls = isChart ? "top5-bar-fill is-chart" : "top5-bar-fill";
-    var htmlRows = top5.map(function (pair) {
-      var pct = Math.max(4, Math.round((pair[1] / maxVal) * 100));
-      return "<div class='top5-bar-row'>" +
-        "<span class='top5-bar-label-left' title='" + escHtml(pair[0]) + "'>" + escHtml(pair[0]) + "</span>" +
-        "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
-        "<span class='top5-bar-val'>" + pair[1] + "</span>" +
-        "</div>";
-    });
-    targetEl.innerHTML = htmlRows.join("");
-  }
+
+    function renderTop5BarList(targetEl, countsObj, isChart, metaByKey) {
+      if (!targetEl) return;
+      var entries = Object.keys(countsObj).map(function (k) { return [k, countsObj[k]]; });
+      entries.sort(function (a, b) {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        return String(a[0]).localeCompare(String(b[0]));
+      });
+      var top5 = entries.slice(0, 5);
+      if (top5.length === 0) {
+        targetEl.innerHTML = "<div class='top5-bar-empty'>" + escHtml(t("NO_ITEMS")) + "</div>";
+        return;
+      }
+      var maxVal = Math.max.apply(null, top5.map(function (x) { return x[1]; }));
+      if (maxVal <= 0) maxVal = 1;
+      var fillCls = isChart ? "top5-bar-fill is-chart" : "top5-bar-fill";
+      var htmlRows = top5.map(function (pair) {
+        var key = pair[0];
+        var cnt = pair[1];
+        var pct = Math.max(4, Math.round((cnt / maxVal) * 100));
+        var metaTxt = (metaByKey && metaByKey[key]) ? formatAgeMetaLabel(metaByKey[key]) : "";
+        return "<div class='top5-bar-row'>" +
+          "<span class='top5-bar-label-left' title='" + escHtml(key) + "'>" + escHtml(key) + "</span>" +
+          "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
+          "<span class='top5-bar-val'>" + cnt + "</span>" +
+          "<span class='top5-meta' title='" + escHtml(metaTxt) + "'>" + escHtml(metaTxt) + "</span>" +
+          "</div>";
+      });
+      targetEl.innerHTML = htmlRows.join("");
+    }
 
   function renderChartPanels() {
     var badgeEl = document.getElementById("badgeSelect");
@@ -3826,8 +3874,8 @@ $previewStageHtml
       var subThs = tbl.querySelectorAll("thead tr.hdr-sub th");
       if (subThs && subThs.length >= 7) {
         var paneRect = summaryPane.getBoundingClientRect();
-        var capRect = subThs[5].getBoundingClientRect();
-        var creRect = subThs[6].getBoundingClientRect();
+        var capRect = subThs[4].getBoundingClientRect();
+        var creRect = subThs[5].getBoundingClientRect();
         var targetRightX = (capRect.right + creRect.left) / 2;
         var desiredWidth = Math.round(targetRightX - paneRect.left);
         var minReasonable = 480;
