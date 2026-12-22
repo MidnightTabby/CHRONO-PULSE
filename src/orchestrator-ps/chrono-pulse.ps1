@@ -17,7 +17,6 @@ param(
     [string]$CssPath = "",
     [string]$UserConfigPath = "",
     [switch]$Recursive,
-    [switch]$Fast,
     [switch]$AudioCheck,
     [switch]$Sha256,
     [switch]$SelfContained,
@@ -32,8 +31,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.02.72.0"
-$ScriptRelease = "1.02.72.0"
+$ScriptVersion = "1.02.74.0"
+$ScriptRelease = "1.02.74.0"
 
 function Get-MajorVersionNumber {
     param([string]$VersionText)
@@ -355,7 +354,6 @@ function Build-HelperArguments {
         [int]$ToleranceSec = 30,
         [int]$Workers = 4,
         [switch]$Recursive,
-        [switch]$Fast,
         [switch]$AudioCheck,
         [switch]$Sha256,
         [switch]$MusicBrainz,
@@ -372,13 +370,10 @@ function Build-HelperArguments {
     if ($Recursive.IsPresent) {
         $argsList.Add("--recursive")
     }
-    if ($Fast.IsPresent) {
-        $argsList.Add("--fast")
-    }
-    if ($AudioCheck.IsPresent -and -not $Fast.IsPresent) {
+    if ($AudioCheck.IsPresent) {
         $argsList.Add("--audio-check")
     }
-    if ($Sha256.IsPresent -and -not $Fast.IsPresent) {
+    if ($Sha256.IsPresent) {
         $argsList.Add("--sha256")
     }
     if ($SelfContained.IsPresent) {
@@ -387,7 +382,6 @@ function Build-HelperArguments {
     if ($MusicBrainz.IsPresent) {
         $argsList.Add("--musicbrainz")
     }
-
     $argsList.Add($TargetPath)
     return $argsList.ToArray()
 }
@@ -1331,7 +1325,6 @@ try {
         -ToleranceSec $tolInt `
         -Workers $Workers `
         -Recursive:$Recursive `
-        -Fast:$Fast `
         -AudioCheck:$AudioCheck `
         -Sha256:$Sha256 `
         -SelfContained:$SelfContained `
@@ -1811,7 +1804,6 @@ try {
     }
 
     $recLitClass    = if ($Recursive.IsPresent)  { " is-lit" } else { " is-unlit" }
-    $fastLitClass   = if ($Fast.IsPresent)       { " is-lit" } else { " is-unlit" }
     $audioLitClass  = if ($AudioCheck.IsPresent) { " is-lit" } else { " is-unlit" }
     $sha256LitClass = if ($Sha256.IsPresent)     { " is-lit" } else { " is-unlit" }
     $mpVerShort = if ($helperVerText -match "(?i)(\d+\.\d+(?:\.\d+)?)\s*\(([^)]+)\)") {
@@ -1824,24 +1816,10 @@ try {
 
     $mpStatusPill = New-StatusHelperPill "chrono-pulse" "meta-badge-mp"        $total        $mpInfo
     $fpStatusPill = New-StatusHelperPill "ffProbe"      "meta-badge-recursive" $fpBadgeCount $fpInfo
-    $fmStatusPill = New-StatusHelperPill "ffmpeg"       "meta-badge-fast"      $fmBadgeCount $fmInfo
+    $fmStatusPill = New-StatusHelperPill "ffmpeg"       "meta-badge-tolerance" $fmBadgeCount $fmInfo
     $etStatusPill = New-StatusHelperPill "exiftool"     "meta-badge-audio"     $etBadgeCount $etInfo
     $itStatusPill = New-StatusHelperPill "itextsharp"   "meta-badge-batch"     $itBadgeCount $itInfo
-    $mbInfo = Build-ToolBadgeInfo -BaseTip "MusicBrainz release lookup" -CandidateNames @() -AlwaysLitOnHelper $false
-    # 1. 集計変数の初期化（$mpBadgeCount などの近く）
 
-
-    # 2. foreach ($it in $items) ループ内の集計処理に追加
-    $hasMb = (-not [string]::IsNullOrWhiteSpace($it.mb_first_release_date)) -and (-not (Test-IsNaOrUnknown $it.mb_first_release_date))
-    foreach ($b in @($it.badges)) {
-        if ($null -eq $b) { continue }
-        $bUp = ([string]$b.Code).ToUpperInvariant()
-        if ($bUp -eq "MUSICBRAINZ" -or $bUp -eq "MB") { $hasMb = $true }
-        # ...既存の集計処理...
-    }
-    if ($hasMb) { $mbBadgeCount++ }
-
-    # 3. $mbStatusPill の生成部分を置換
     $mbLit = $MusicBrainz.IsPresent -or ($mbBadgeCount -gt 0)
     $mbInfo = [PSCustomObject]@{
         Tooltip  = if ($MusicBrainz.IsPresent) {
@@ -1854,11 +1832,11 @@ try {
         Path     = if ($mbLit) { "MusicBrainz API" } else { "" }
     }
     $mbStatusPill = New-StatusHelperPill "musicbrainz" "meta-badge-violet" $mbBadgeCount $mbInfo
+
     $drawerBodyHtml = "<div class='drawer-meta-line'>Target: <span class='target-inline' title='$(Html-Enc $resolvedTarget)'>$(Html-Enc $resolvedTarget)</span> | $(Html-Enc (T 'Items')): <span id='metaItemsCount'>$totalFormatted</span> | $(Html-Enc (T 'Elapsed')): ${elapsedSecDisplay}s (${perFileSecDisplay}s/file)</div>" +
         "<div class='meta-row3'>" +
         "<span class='meta-mp-group' title='CHRONO-PULSE HELPER'><span class='meta-badge meta-badge-mp is-lit'>$(Html-Enc $mpVerShort)</span></span>" +
         "<span class='meta-badge meta-badge-recursive$recLitClass'>recursive</span>" +
-        "<span class='meta-badge meta-badge-fast$fastLitClass'>fast</span>" +
         "<span class='meta-badge meta-badge-audio$audioLitClass'>audio</span>" +
         "<span class='meta-badge meta-badge-sha256$sha256LitClass'>sha256</span>" +
         "<span class='meta-pair'><span class='meta-badge meta-badge-batch is-lit'>batch</span><span class='meta-badge-val'>$BatchSize</span></span>" +
@@ -1869,7 +1847,7 @@ try {
             $mpStatusPill + $fpStatusPill + $fmStatusPill + $etStatusPill + $itStatusPill + $mbStatusPill +
         "</div>"
 
-        $kindOptionsSb = [System.Text.StringBuilder]::new()
+    $kindOptionsSb = [System.Text.StringBuilder]::new()
     [void]$kindOptionsSb.AppendLine("<option value=''>$(Html-Enc (T 'ALL KIND')) ($total)</option>")
     foreach ($kEntry in ($kindCounts.GetEnumerator() | Sort-Object -Property @{ Expression = { [int]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Key }; Descending = $false })) {
         $kKey = [string]$kEntry.Key
@@ -2255,7 +2233,6 @@ $kindOptionsHtml    </select>
         $fCreateHtml = Format-DateCompareCell $it.fs_created_dt   $it.prime_candidate_created  "dt-match-created"  $syncUp "created"
         $eModHtml    = Format-NameParsedCell  $it.ext_modify_dt   $it.prime_candidate_modified "dt-match-modified" $syncUp "modified"
         $fModHtml    = Format-DateCompareCell $it.fs_modified_dt  $it.prime_candidate_modified "dt-match-modified" $syncUp "modified"
-
 
         $badgesArr = $it.badges
         $dataBadges = ""
@@ -2820,45 +2797,45 @@ $previewStageHtml
   })();
 
   function formatAgeMetaLabel(ageObj) {
-      if (!ageObj) return "";
-      if (typeof ageObj === "string") return ageObj;
-      var yr = ageObj.rel_year != null ? ageObj.rel_year : (ageObj.year != null ? ageObj.year : "");
-      var age = ageObj.age_approx != null ? ageObj.age_approx : (ageObj.age != null ? ageObj.age : "");
-      var stageRaw = String(ageObj.life_stage || ageObj.stage || "").trim();
-      var stage = stageRaw ? (stageRaw.charAt(0).toUpperCase() + stageRaw.slice(1).replace(/_/g, " ")) : "";
-      var head = (yr !== "" && age !== "") ? (yr + " (" + age + ")") : (yr !== "" ? String(yr) : "");
-      return (head + (stage ? " " + stage : "")).trim();
-    }
+    if (!ageObj) return "";
+    if (typeof ageObj === "string") return ageObj;
+    var yr = ageObj.rel_year != null ? ageObj.rel_year : (ageObj.year != null ? ageObj.year : "");
+    var age = ageObj.age_approx != null ? ageObj.age_approx : (ageObj.age != null ? ageObj.age : "");
+    var stageRaw = String(ageObj.life_stage || ageObj.stage || "").trim();
+    var stage = stageRaw ? (stageRaw.charAt(0).toUpperCase() + stageRaw.slice(1).replace(/_/g, " ")) : "";
+    var head = (yr !== "" && age !== "") ? (yr + " (" + age + ")") : (yr !== "" ? String(yr) : "");
+    return (head + (stage ? " " + stage : "")).trim();
+  }
 
-    function renderTop5BarList(targetEl, countsObj, isChart, metaByKey) {
-      if (!targetEl) return;
-      var entries = Object.keys(countsObj).map(function (k) { return [k, countsObj[k]]; });
-      entries.sort(function (a, b) {
-        if (b[1] !== a[1]) return b[1] - a[1];
-        return String(a[0]).localeCompare(String(b[0]));
-      });
-      var top5 = entries.slice(0, 5);
-      if (top5.length === 0) {
-        targetEl.innerHTML = "<div class='top5-bar-empty'>" + escHtml(t("NO_ITEMS")) + "</div>";
-        return;
-      }
-      var maxVal = Math.max.apply(null, top5.map(function (x) { return x[1]; }));
-      if (maxVal <= 0) maxVal = 1;
-      var fillCls = isChart ? "top5-bar-fill is-chart" : "top5-bar-fill";
-      var htmlRows = top5.map(function (pair) {
-        var key = pair[0];
-        var cnt = pair[1];
-        var pct = Math.max(4, Math.round((cnt / maxVal) * 100));
-        var metaTxt = (metaByKey && metaByKey[key]) ? formatAgeMetaLabel(metaByKey[key]) : "";
-        return "<div class='top5-bar-row'>" +
-          "<span class='top5-bar-label-left' title='" + escHtml(key) + "'>" + escHtml(key) + "</span>" +
-          "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
-          "<span class='top5-bar-val'>" + cnt + "</span>" +
-          "<span class='top5-meta' title='" + escHtml(metaTxt) + "'>" + escHtml(metaTxt) + "</span>" +
-          "</div>";
-      });
-      targetEl.innerHTML = htmlRows.join("");
+  function renderTop5BarList(targetEl, countsObj, isChart, metaByKey) {
+    if (!targetEl) return;
+    var entries = Object.keys(countsObj).map(function (k) { return [k, countsObj[k]]; });
+    entries.sort(function (a, b) {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return String(a[0]).localeCompare(String(b[0]));
+    });
+    var top5 = entries.slice(0, 5);
+    if (top5.length === 0) {
+      targetEl.innerHTML = "<div class='top5-bar-empty'>" + escHtml(t("NO_ITEMS")) + "</div>";
+      return;
     }
+    var maxVal = Math.max.apply(null, top5.map(function (x) { return x[1]; }));
+    if (maxVal <= 0) maxVal = 1;
+    var fillCls = isChart ? "top5-bar-fill is-chart" : "top5-bar-fill";
+    var htmlRows = top5.map(function (pair) {
+      var key = pair[0];
+      var cnt = pair[1];
+      var pct = Math.max(4, Math.round((cnt / maxVal) * 100));
+      var metaTxt = (metaByKey && metaByKey[key]) ? formatAgeMetaLabel(metaByKey[key]) : "";
+      return "<div class='top5-bar-row'>" +
+        "<span class='top5-bar-label-left' title='" + escHtml(key) + "'>" + escHtml(key) + "</span>" +
+        "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
+        "<span class='top5-bar-val'>" + cnt + "</span>" +
+        "<span class='top5-meta' title='" + escHtml(metaTxt) + "'>" + escHtml(metaTxt) + "</span>" +
+        "</div>";
+    });
+    targetEl.innerHTML = htmlRows.join("");
+  }
 
   function renderChartPanels() {
     var badgeEl = document.getElementById("badgeSelect");
@@ -3268,8 +3245,7 @@ $previewStageHtml
     ]);
     var mbRelease = pickFirstNonEmpty([
       entry.mbRelease,
-      getStrPath(meta, ["musicbrainz",
-      "first_release_date"])
+      getStrPath(meta, ["musicbrainz", "first_release_date"])
     ]);
     var tagMod = pickFirstNonEmpty([
       getStrPath(meta, ["tag", "modify_dt"]),

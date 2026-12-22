@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.66.0"
-	helperRelease          = "1.02.66.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.02.78.0"
+	helperRelease          = "1.02.78.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -413,10 +413,6 @@ var (
 	ffmpegAvailableBin    bool
 	ffmpegAvailablePath   string
 
-	heicDebugEnabled atomic.Bool
-	heicLogMu        sync.Mutex
-
-	// 2000年DCF黎明期〜2010年頃までの推定用シグナル
 	reDCF2000sName = regexp.MustCompile(
 		`(?i)^(?:IMG|DSC|DSCF|DSCN|PICT|MVI|MOV)_[0-9]{3,5}\.[A-Z0-9]+$`,
 	)
@@ -426,15 +422,6 @@ var (
 	era2000sStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	era2010sEnd   = time.Date(2010, 12, 31, 23, 59, 59, 0, time.UTC)
 )
-
-func heicDbgf(format string, args ...any) {
-	if !heicDebugEnabled.Load() {
-		return
-	}
-	heicLogMu.Lock()
-	defer heicLogMu.Unlock()
-	fmt.Fprintf(os.Stderr, "HEIC_DBG "+format+"\n", args...)
-}
 
 func isPost2010Year(t time.Time) bool {
 	if t.IsZero() {
@@ -558,9 +545,6 @@ func evaluateEra2000sEstimate(kind, fileName string, meta *nativeMeta, extCreate
 	}
 }
 
-// resolveToolBinary searches a tool in deterministic order:
-// 1. Candidate executable names next to the current helper binary / working directory
-// 2. System PATH via exec.LookPath
 func resolveToolBinary(names []string) string {
 	var searchDirs []string
 	if exePath, err := os.Executable(); err == nil && strings.TrimSpace(exePath) != "" {
@@ -1131,8 +1115,6 @@ func parseTIFFBytes(tiff []byte, meta *nativeMeta) {
 		}
 	}
 	parseIFD(ifd0Off, 0)
-	heicDbgf("tiff_parsed cam=%q sw=%q shoot=%s create=%s gps=%v",
-		meta.CameraModel, meta.EditingSoftware, formatLocalTime(meta.ShootTime), formatLocalTime(meta.CreateTime), meta.HasGPS)
 }
 
 func findTIFFHeader(buf []byte) int {
@@ -1303,7 +1285,7 @@ func parseJPEGFile(f *os.File, size int64, meta *nativeMeta) {
 	}
 	buf := make([]byte, readLen)
 	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil && err != io.ErrUnexpectedEOF {
 		return
 	}
 	buf = buf[:n]
@@ -1358,7 +1340,7 @@ func parsePNGFile(f *os.File, size int64, meta *nativeMeta) {
 	}
 	buf := make([]byte, readLen)
 	n, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil && err != io.ErrUnexpectedEOF {
 		return
 	}
 	buf = buf[:n]
@@ -1416,13 +1398,11 @@ type heicItemExtent struct {
 }
 
 type heicMetaState struct {
-	debug            bool
-	metaBaseOffset   int64
-	idatPayloadStart int64
-	exifItemIDs      map[uint32]bool
-	itemExtents      map[uint32][]heicItemExtent
-	bestW            int
-	bestH            int
+	metaBaseOffset int64
+	exifItemIDs    map[uint32]bool
+	itemExtents    map[uint32][]heicItemExtent
+	bestW          int
+	bestH          int
 }
 
 func readUintN(buf []byte, off int, n int) (uint64, bool) {
@@ -1459,8 +1439,6 @@ func parseHEICIinfBox(buf []byte, state *heicMetaState) {
 	if entryCount > 4096 {
 		entryCount = 4096
 	}
-	var foundIDs []uint32
-	var dbgEntries []string
 	for i := 0; i < entryCount && off+8 <= len(buf); i++ {
 		eSize := int(binary.BigEndian.Uint32(buf[off : off+4]))
 		if eSize < 12 || off+eSize > len(buf) {
@@ -1470,39 +1448,21 @@ func parseHEICIinfBox(buf []byte, state *heicMetaState) {
 			infVer := buf[off+8]
 			var itemID uint32
 			var typeOff int
-			if infVer == 2 && off+16 <= len(buf) {
+			if infVer == 2 && off+14 <= len(buf) {
 				itemID = uint32(binary.BigEndian.Uint16(buf[off+12 : off+14]))
-				typeOff = off + 16
-			} else if infVer >= 3 && off+18 <= len(buf) {
+				typeOff = off + 14
+			} else if infVer >= 3 && off+16 <= len(buf) {
 				itemID = binary.BigEndian.Uint32(buf[off+12 : off+16])
-				typeOff = off + 18
+				typeOff = off + 16
 			}
 			if itemID > 0 && typeOff+4 <= off+eSize {
-				rawType := string(buf[typeOff : typeOff+4])
-				iType := strings.ToLower(rawType)
+				iType := strings.ToLower(string(buf[typeOff : typeOff+4]))
 				if iType == "exif" {
 					state.exifItemIDs[itemID] = true
-					foundIDs = append(foundIDs, itemID)
-				}
-				if state.debug {
-					name := ""
-					if typeOff+5 <= off+eSize {
-						nameSlice := buf[typeOff+4 : off+eSize]
-						if z := bytes.IndexByte(nameSlice, 0); z >= 0 {
-							nameSlice = nameSlice[:z]
-						}
-						name = string(nameSlice)
-					}
-					if iType != "hvc1" && iType != "grid" && iType != "thmb" {
-						dbgEntries = append(dbgEntries, fmt.Sprintf("%d:%s(%q)", itemID, rawType, name))
-					}
 				}
 			}
 		}
 		off += eSize
-	}
-	if state.debug {
-		heicDbgf("iinf ver=%d entries=%d exif_ids=%v notable=%v", ver, entryCount, foundIDs, dbgEntries)
 	}
 }
 
@@ -1611,17 +1571,9 @@ func parseHEICIlocBox(buf []byte, state *heicMetaState) {
 			var absOff int64
 			switch constrMethod {
 			case 1:
-				base := state.idatPayloadStart
-				if base == 0 {
-					base = state.metaBaseOffset
-				}
-				absOff = base + int64(baseOff+extOff)
+				absOff = state.metaBaseOffset + int64(baseOff+extOff)
 			default:
 				absOff = int64(baseOff + extOff)
-			}
-			if state.debug && state.exifItemIDs[itemID] {
-				heicDbgf("iloc item=%d constr=%d baseOff=%d extOff=%d extLen=%d metaBase=%d idatStart=%d absOff=%d",
-					itemID, constrMethod, baseOff, extOff, extLen, state.metaBaseOffset, state.idatPayloadStart, absOff)
 			}
 			if absOff > 0 && extLen > 0 && extLen <= 16*1024*1024 {
 				exts = append(exts, heicItemExtent{offset: absOff, length: int64(extLen)})
@@ -1635,7 +1587,6 @@ func parseHEICIlocBox(buf []byte, state *heicMetaState) {
 
 func parseHEICExifBuffer(buf []byte, meta *nativeMeta) {
 	if len(buf) < 8 {
-		heicDbgf("exif_buf too short len=%d", len(buf))
 		return
 	}
 	tiffIdx := -1
@@ -1646,11 +1597,6 @@ func parseHEICExifBuffer(buf []byte, meta *nativeMeta) {
 			break
 		}
 	}
-	headLen := len(buf)
-	if headLen > 16 {
-		headLen = 16
-	}
-	heicDbgf("exif_buf len=%d tiffIdx=%d head_hex=%x", len(buf), tiffIdx, buf[:headLen])
 	if tiffIdx >= 0 {
 		parseTIFFBytes(buf[tiffIdx:], meta)
 	}
@@ -1695,20 +1641,9 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 				childStart += 4
 				if state != nil {
 					state.metaBaseOffset = payloadStart
-					if state.debug {
-						heicDbgf("meta pos=%d payloadStart=%d childStart=%d size=%d", pos, payloadStart, childStart, boxSize)
-					}
 				}
 			}
 			parseHEICBoxesWithState(f, childStart, payloadEnd, depth+1, meta, state)
-
-		case "idat":
-			if state != nil {
-				state.idatPayloadStart = payloadStart
-				if state.debug {
-					heicDbgf("idat pos=%d payloadStart=%d size=%d", pos, payloadStart, boxSize)
-				}
-			}
 
 		case "iinf":
 			bodyLen := payloadEnd - payloadStart
@@ -1753,7 +1688,6 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 			if bodyLen >= 8 && bodyLen <= 16*1024*1024 {
 				buf := make([]byte, bodyLen)
 				if _, err := io.ReadFull(f, buf); err == nil {
-					heicDbgf("box_exif pos=%d len=%d", payloadStart, bodyLen)
 					parseHEICExifBuffer(buf, meta)
 				}
 			}
@@ -1764,44 +1698,27 @@ func parseHEICBoxesWithState(f *os.File, start int64, end int64, depth int, meta
 }
 
 func parseHEICBoxes(f *os.File, start int64, end int64, depth int, meta *nativeMeta) {
-	dbg := heicDebugEnabled.Load()
 	state := &heicMetaState{
-		debug:       dbg,
 		exifItemIDs: make(map[uint32]bool),
 		itemExtents: make(map[uint32][]heicItemExtent),
-	}
-	if dbg {
-		heicDbgf("start file=%q range=%d..%d", f.Name(), start, end)
 	}
 	parseHEICBoxesWithState(f, start, end, depth, meta, state)
 	if state.bestW > 0 && state.bestH > 0 {
 		meta.Width = state.bestW
 		meta.Height = state.bestH
 	}
-	if dbg {
-		heicDbgf("summary best=%dx%d exif_ids=%d idat_start=%d meta_base=%d",
-			state.bestW, state.bestH, len(state.exifItemIDs), state.idatPayloadStart, state.metaBaseOffset)
-	}
 	for itemID := range state.exifItemIDs {
 		exts := state.itemExtents[itemID]
-		if dbg {
-			heicDbgf("resolve exif_id=%d extents=%d", itemID, len(exts))
-		}
 		for _, ext := range exts {
 			if ext.length < 8 || ext.length > 16*1024*1024 {
-				heicDbgf("skip ext id=%d off=%d len=%d", itemID, ext.offset, ext.length)
 				continue
 			}
 			if _, err := f.Seek(ext.offset, io.SeekStart); err != nil {
-				heicDbgf("seek_err id=%d off=%d err=%v", itemID, ext.offset, err)
 				continue
 			}
 			buf := make([]byte, ext.length)
-			if n, err := io.ReadFull(f, buf); err == nil {
-				heicDbgf("read_ok id=%d off=%d n=%d", itemID, ext.offset, n)
-				parseHEICExifBuffer(buf[:n], meta)
-			} else {
-				heicDbgf("read_err id=%d off=%d len=%d err=%v", itemID, ext.offset, ext.length, err)
+			if _, err := io.ReadFull(f, buf); err == nil {
+				parseHEICExifBuffer(buf, meta)
 			}
 		}
 	}
@@ -1809,15 +1726,590 @@ func parseHEICBoxes(f *os.File, start int64, end int64, depth int, meta *nativeM
 
 type mp4ScanState struct {
 	trackKind      string
+	hasVideoSample bool // ← 追加
 	trackTimeScale uint64
 	trackDurSec    float64
 	trackSampleSum uint64
 	trackSampleDur uint64
+	trackSampleCnt uint64
 	trackDataBytes uint64
 	videoDurSec    float64
 	videoDataBytes uint64
 	audioDurSec    float64
 	audioDataBytes uint64
+}
+
+type bitReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *bitReader) readBits(n int) (uint32, bool) {
+	if n <= 0 || n > 32 || r.pos+n > len(r.data)*8 {
+		return 0, false
+	}
+	var v uint32
+	for i := 0; i < n; i++ {
+		byteIdx := r.pos / 8
+		bitIdx := 7 - (r.pos % 8)
+		bit := (r.data[byteIdx] >> bitIdx) & 1
+		v = (v << 1) | uint32(bit)
+		r.pos++
+	}
+	return v, true
+}
+
+func (r *bitReader) remainingBits() int {
+	return len(r.data)*8 - r.pos
+}
+
+func detectDolbyAtmosInEC3Entry(entry []byte) (bool, string) {
+	if len(entry) < 16 {
+		return false, ""
+	}
+	payload := entry[8:]
+
+	low := strings.ToLower(string(payload))
+	if strings.Contains(low, "atmos") || strings.Contains(low, "joc") {
+		return true, "mp4:stsd:ec-3-joc"
+	}
+
+	for i := 0; i+12 <= len(payload); i++ {
+		if string(payload[i+4:i+8]) != "dec3" {
+			continue
+		}
+		boxSize := int(binary.BigEndian.Uint32(payload[i : i+4]))
+		if boxSize < 12 || i+boxSize > len(payload) {
+			break
+		}
+		decPayload := payload[i+8 : i+boxSize]
+		if len(decPayload) < 3 {
+			continue
+		}
+
+		br := &bitReader{data: decPayload}
+		if _, ok := br.readBits(13); !ok {
+			continue
+		}
+		numIndSub, ok := br.readBits(5)
+		if !ok {
+			continue
+		}
+
+		var totalDepSub uint32
+		for s := 0; s < int(numIndSub); s++ {
+			if _, ok := br.readBits(18); !ok {
+				break
+			}
+			numDepSub, ok := br.readBits(4)
+			if !ok {
+				break
+			}
+			totalDepSub += numDepSub
+			if numDepSub > 0 {
+				if _, ok := br.readBits(9); !ok {
+					break
+				}
+			} else {
+				if _, ok := br.readBits(1); !ok {
+					break
+				}
+			}
+		}
+
+		if totalDepSub > 0 && br.remainingBits() >= 1 {
+			return true, "mp4:stsd:dec3-joc"
+		}
+		if br.remainingBits() >= 6 {
+			remBytes := decPayload[br.pos/8:]
+			for _, b := range remBytes {
+				if b != 0 {
+					return true, "mp4:stsd:dec3-ext"
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+func detectDolbyVisionInSampleEntry(entry []byte) (bool, string) {
+	if len(entry) < 16 {
+		return false, ""
+	}
+	payload := entry[8:]
+	for i := 0; i+8 <= len(payload); i++ {
+		tag := string(payload[i+4 : i+8])
+		if tag == "dvcC" || tag == "dvvC" {
+			if i+11 <= len(payload) {
+				b := payload[i+10]
+				profile := (b >> 1) & 0x7F
+				if profile > 0 {
+					return true, fmt.Sprintf("Dolby Vision (P%d)", profile)
+				}
+			}
+			return true, "Dolby Vision"
+		}
+	}
+	return false, ""
+}
+
+func applyColrNCLX(body []byte, meta *nativeMeta) {
+	if len(body) < 10 {
+		return
+	}
+	ctype := string(body[0:4])
+	if ctype != "nclx" && ctype != "nclc" {
+		return
+	}
+	primaries := binary.BigEndian.Uint16(body[4:6])
+	transfer := binary.BigEndian.Uint16(body[6:8])
+	matrix := binary.BigEndian.Uint16(body[8:10])
+
+	if meta.ColorSpace == "" {
+		switch matrix {
+		case 1:
+			meta.ColorSpace = "bt709"
+		case 5, 6:
+			meta.ColorSpace = "bt470bg"
+		case 9, 10:
+			meta.ColorSpace = "bt2020nc"
+		default:
+			switch primaries {
+			case 1:
+				meta.ColorSpace = "bt709"
+			case 9:
+				meta.ColorSpace = "bt2020"
+			}
+		}
+	}
+	if meta.HDRMode == "" {
+		switch transfer {
+		case 16:
+			meta.HDRMode = "HDR10 (PQ)"
+		case 18:
+			meta.HDRMode = "HLG"
+		case 1, 6, 14, 15:
+			meta.HDRMode = "SDR"
+		}
+	}
+}
+
+type expGolombReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *expGolombReader) readBit() (uint32, bool) {
+	if r.pos >= len(r.data)*8 {
+		return 0, false
+	}
+	b := (r.data[r.pos/8] >> (7 - (r.pos % 8))) & 1
+	r.pos++
+	return uint32(b), true
+}
+
+func (r *expGolombReader) readBits(n int) (uint32, bool) {
+	if n < 0 || n > 32 {
+		return 0, false
+	}
+	var v uint32
+	for i := 0; i < n; i++ {
+		bit, ok := r.readBit()
+		if !ok {
+			return 0, false
+		}
+		v = (v << 1) | bit
+	}
+	return v, true
+}
+
+func (r *expGolombReader) readUE() (uint32, bool) {
+	zeros := 0
+	for {
+		bit, ok := r.readBit()
+		if !ok {
+			return 0, false
+		}
+		if bit == 0 {
+			zeros++
+		} else {
+			break
+		}
+		if zeros > 31 {
+			return 0, false
+		}
+	}
+	if zeros == 0 {
+		return 0, true
+	}
+	rem, ok := r.readBits(zeros)
+	if !ok {
+		return 0, false
+	}
+	return (1 << zeros) - 1 + rem, true
+}
+
+func (r *expGolombReader) readSE() (int32, bool) {
+	code, ok := r.readUE()
+	if !ok {
+		return 0, false
+	}
+	val := int32((code + 1) / 2)
+	if code&1 == 0 {
+		return -val, true
+	}
+	return val, true
+}
+
+func rbspFromNAL(nal []byte) []byte {
+	out := make([]byte, 0, len(nal))
+	for i := 0; i < len(nal); i++ {
+		if i+2 < len(nal) && nal[i] == 0x00 && nal[i+1] == 0x00 && nal[i+2] == 0x03 {
+			out = append(out, 0x00, 0x00)
+			i += 2
+			continue
+		}
+		out = append(out, nal[i])
+	}
+	return out
+}
+
+func parseH264SPSColor(spsNAL []byte, meta *nativeMeta) {
+	if len(spsNAL) < 4 {
+		return
+	}
+	rbsp := rbspFromNAL(spsNAL[1:])
+	if len(rbsp) < 3 {
+		return
+	}
+	profileIDC := rbsp[0]
+	r := &expGolombReader{data: rbsp[3:]}
+	if _, ok := r.readUE(); !ok {
+		return
+	}
+	if profileIDC == 100 || profileIDC == 110 || profileIDC == 122 || profileIDC == 244 ||
+		profileIDC == 44 || profileIDC == 83 || profileIDC == 86 || profileIDC == 118 ||
+		profileIDC == 128 || profileIDC == 138 || profileIDC == 144 {
+		chromaFormatIDC, ok := r.readUE()
+		if !ok {
+			return
+		}
+		if chromaFormatIDC == 3 {
+			if _, ok := r.readBit(); !ok {
+				return
+			}
+		}
+		if _, ok := r.readUE(); !ok {
+			return
+		}
+		if _, ok := r.readUE(); !ok {
+			return
+		}
+		if _, ok := r.readBit(); !ok {
+			return
+		}
+		seqScalingMatrixPresent, ok := r.readBit()
+		if !ok {
+			return
+		}
+		if seqScalingMatrixPresent == 1 {
+			limit := 8
+			if chromaFormatIDC == 3 {
+				limit = 12
+			}
+			for i := 0; i < limit; i++ {
+				present, ok := r.readBit()
+				if !ok {
+					return
+				}
+				if present == 1 {
+					size := 16
+					if i >= 6 {
+						size = 64
+					}
+					lastScale, nextScale := int32(8), int32(8)
+					for j := 0; j < size; j++ {
+						if nextScale != 0 {
+							delta, ok := r.readSE()
+							if !ok {
+								return
+							}
+							nextScale = (lastScale + delta + 256) % 256
+						}
+						if nextScale != 0 {
+							lastScale = nextScale
+						}
+					}
+				}
+			}
+		}
+	}
+	if _, ok := r.readUE(); !ok {
+		return
+	}
+	pocType, ok := r.readUE()
+	if !ok {
+		return
+	}
+	switch pocType {
+	case 0:
+		if _, ok := r.readUE(); !ok {
+			return
+		}
+	case 1:
+		if _, ok := r.readBit(); !ok {
+			return
+		}
+		if _, ok := r.readSE(); !ok {
+			return
+		}
+		if _, ok := r.readSE(); !ok {
+			return
+		}
+		numRef, ok := r.readUE()
+		if !ok || numRef > 256 {
+			return
+		}
+		for i := uint32(0); i < numRef; i++ {
+			if _, ok := r.readSE(); !ok {
+				return
+			}
+		}
+	}
+	if _, ok := r.readUE(); !ok {
+		return
+	}
+	if _, ok := r.readBit(); !ok {
+		return
+	}
+	if _, ok := r.readUE(); !ok {
+		return
+	}
+	if _, ok := r.readUE(); !ok {
+		return
+	}
+	frameMbsOnly, ok := r.readBit()
+	if !ok {
+		return
+	}
+	if frameMbsOnly == 0 {
+		if _, ok := r.readBit(); !ok {
+			return
+		}
+	}
+	if _, ok := r.readBit(); !ok {
+		return
+	}
+	frameCropping, ok := r.readBit()
+	if !ok {
+		return
+	}
+	if frameCropping == 1 {
+		for i := 0; i < 4; i++ {
+			if _, ok := r.readUE(); !ok {
+				return
+			}
+		}
+	}
+	vuiPresent, ok := r.readBit()
+	if !ok || vuiPresent == 0 {
+		return
+	}
+	aspectRatioPresent, ok := r.readBit()
+	if !ok {
+		return
+	}
+	if aspectRatioPresent == 1 {
+		idc, ok := r.readBits(8)
+		if !ok {
+			return
+		}
+		if idc == 255 {
+			if _, ok := r.readBits(32); !ok {
+				return
+			}
+		}
+	}
+	overscanPresent, ok := r.readBit()
+	if !ok {
+		return
+	}
+	if overscanPresent == 1 {
+		if _, ok := r.readBit(); !ok {
+			return
+		}
+	}
+	videoSignalTypePresent, ok := r.readBit()
+	if !ok || videoSignalTypePresent == 0 {
+		return
+	}
+	if _, ok := r.readBits(3); !ok {
+		return
+	}
+	if _, ok := r.readBit(); !ok {
+		return
+	}
+	colorDescPresent, ok := r.readBit()
+	if !ok || colorDescPresent == 0 {
+		return
+	}
+	primaries, ok1 := r.readBits(8)
+	transfer, ok2 := r.readBits(8)
+	matrix, ok3 := r.readBits(8)
+	if !ok1 || !ok2 || !ok3 {
+		return
+	}
+	buf := []byte{
+		'n', 'c', 'l', 'x',
+		0, byte(primaries),
+		0, byte(transfer),
+		0, byte(matrix),
+	}
+	applyColrNCLX(buf, meta)
+}
+
+func parseSampleEntryAVCCColor(entry []byte, meta *nativeMeta) {
+	if meta.ColorSpace != "" && meta.HDRMode != "" {
+		return
+	}
+	if len(entry) < 86 {
+		return
+	}
+	payload := entry[78:]
+	for i := 0; i+16 <= len(payload); i++ {
+		if string(payload[i+4:i+8]) != "avcC" {
+			continue
+		}
+		sz := int(binary.BigEndian.Uint32(payload[i : i+4]))
+		if sz < 16 || i+sz > len(payload) {
+			break
+		}
+		cfg := payload[i+8 : i+sz]
+		if len(cfg) < 8 {
+			break
+		}
+		numSPS := int(cfg[5] & 0x1F)
+		off := 6
+		for s := 0; s < numSPS && off+2 <= len(cfg); s++ {
+			spsLen := int(binary.BigEndian.Uint16(cfg[off : off+2]))
+			off += 2
+			if spsLen <= 0 || off+spsLen > len(cfg) {
+				break
+			}
+			parseH264SPSColor(cfg[off:off+spsLen], meta)
+			off += spsLen
+		}
+		return
+	}
+}
+
+func parseSampleEntryColr(entry []byte, meta *nativeMeta) {
+	if len(entry) < 94 {
+		return
+	}
+	sub := entry[86:]
+	for i := 0; i+12 <= len(sub); {
+		sz := int(binary.BigEndian.Uint32(sub[i : i+4]))
+		if sz < 8 || i+sz > len(sub) {
+			break
+		}
+		if string(sub[i+4:i+8]) == "colr" && sz >= 18 {
+			applyColrNCLX(sub[i+8:i+sz], meta)
+			return
+		}
+		i += sz
+	}
+}
+
+func parseMP4EncoderBox(f *os.File, start, end int64, meta *nativeMeta) {
+	if meta == nil || meta.EditingSoftware != "" || end-start <= 8 || end-start > 1024*1024 {
+		return
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return
+	}
+	buf := make([]byte, end-start)
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return
+	}
+
+	extractPrintable := func(b []byte) string {
+		startOff := 0
+		for startOff < len(b) && (b[startOff] < 0x20 || b[startOff] > 0x7e) {
+			startOff++
+		}
+		if startOff >= len(b) {
+			return ""
+		}
+		endOff := startOff
+		for endOff < len(b) && b[endOff] >= 0x20 && b[endOff] <= 0x7e {
+			endOff++
+		}
+		val := strings.TrimSpace(string(b[startOff:endOff]))
+		low := strings.ToLower(val)
+		if len(val) < 2 || len(val) > 128 || low == "data" || low == "n/a" || low == "none" {
+			return ""
+		}
+		return val
+	}
+
+	for _, key := range []string{"\xa9too", "encoder"} {
+		idx := bytes.Index(buf, []byte(key))
+		if idx < 0 {
+			continue
+		}
+		chunk := buf[idx+len(key):]
+		if dIdx := bytes.Index(chunk, []byte("data")); dIdx >= 0 && dIdx < 32 {
+			// ilst の data ボックス: "data"(4) + type(4) + locale(4) の先から探索
+			off := dIdx + 12
+			if off < len(chunk) {
+				if val := extractPrintable(chunk[off:]); val != "" {
+					meta.EditingSoftware = val
+					return
+				}
+			}
+		}
+		if val := extractPrintable(chunk); val != "" {
+			meta.EditingSoftware = val
+			return
+		}
+	}
+}
+
+func applyMP4BtrtBox(entry []byte, isAudio bool, meta *nativeMeta) {
+	if len(entry) < 20 || meta == nil {
+		return
+	}
+	payload := entry[8:]
+	for i := 0; i+20 <= len(payload); i++ {
+		if string(payload[i+4:i+8]) != "btrt" {
+			continue
+		}
+		maxBr := binary.BigEndian.Uint32(payload[i+12 : i+16])
+		avgBr := binary.BigEndian.Uint32(payload[i+16 : i+20])
+		br := avgBr
+		if br == 0 {
+			br = maxBr
+		}
+		if br > 0 {
+			kbps := float64(br) / 1000.0
+			if isAudio && meta.ABitrateKbps <= 0 {
+				meta.ABitrateKbps = kbps
+			} else if !isAudio && meta.VBitrateKbps <= 0 {
+				meta.VBitrateKbps = kbps
+			}
+		}
+		return
+	}
+}
+
+func cleanEncoderValue(raw string) string {
+	val := strings.TrimSpace(raw)
+	low := strings.ToLower(val)
+	if val == "" || low == "data" || low == "n/a" || low == "none" || len(val) < 2 || len(val) > 128 {
+		return ""
+	}
+	return val
 }
 
 func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta *nativeMeta, st *mp4ScanState) {
@@ -1861,7 +2353,8 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 				audioDataBytes: st.audioDataBytes,
 			}
 			parseMP4BoxesWithState(f, payloadStart, payloadEnd, depth+1, meta, trkState)
-			if trkState.trackKind == "vide" {
+			isVideoTrack := trkState.trackKind == "vide" || (trkState.trackKind != "soun" && trkState.hasVideoSample)
+			if isVideoTrack {
 				effDur := trkState.trackDurSec
 				if effDur <= 0 && trkState.trackSampleDur > 0 && trkState.trackTimeScale > 0 {
 					effDur = float64(trkState.trackSampleDur) / float64(trkState.trackTimeScale)
@@ -1875,15 +2368,22 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 				if trkState.trackDataBytes > 0 {
 					st.videoDataBytes += trkState.trackDataBytes
 				}
-				if meta.FPS <= 0 && trkState.trackSampleDur > 0 && trkState.trackSampleSum > 0 {
-					var avgFPS float64
-					if effDur > 0 {
-						avgFPS = float64(trkState.trackSampleSum) / effDur
-					} else if trkState.trackTimeScale > 0 {
-						avgFPS = (float64(trkState.trackSampleSum) * float64(trkState.trackTimeScale)) / float64(trkState.trackSampleDur)
+				if meta.FPS <= 0 {
+					var fps float64
+					if trkState.trackSampleSum > 0 && trkState.trackTimeScale > 0 && trkState.trackSampleDur > 0 {
+						fps = calcFPSFromSTTS(uint32(trkState.trackTimeScale), trkState.trackSampleSum, trkState.trackSampleDur)
 					}
-					if avgFPS > 0.5 && avgFPS < 240.0 {
-						meta.FPS = avgFPS
+					sampleCnt := trkState.trackSampleSum
+					if sampleCnt == 0 {
+						sampleCnt = trkState.trackSampleCnt
+					}
+					if (fps <= 0.5 || fps >= 240.0) && sampleCnt > 0 && effDur > 0 {
+						fps = float64(sampleCnt) / effDur
+					} else if (fps <= 0.5 || fps >= 240.0) && sampleCnt > 0 && meta.DurationSec > 0 {
+						fps = float64(sampleCnt) / meta.DurationSec
+					}
+					if fps > 0.5 && fps < 240.0 {
+						meta.FPS = fps
 					}
 				}
 			} else if trkState.trackKind == "soun" {
@@ -1898,7 +2398,7 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 					st.audioDataBytes += trkState.trackDataBytes
 				}
 			}
-		case "moov", "mdia", "minf", "stbl", "udta", "meta":
+		case "moov", "mdia", "minf", "stbl", "meta":
 			childStart := payloadStart
 			if boxType == "meta" && payloadEnd-payloadStart >= 4 {
 				childStart += 4
@@ -1969,6 +2469,9 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 				if _, err := io.ReadFull(f, buf); err == nil && len(buf) >= 12 {
 					constSampleSize := uint64(binary.BigEndian.Uint32(buf[4:8]))
 					sampleCount := int(binary.BigEndian.Uint32(buf[8:12]))
+					if sampleCount > 0 {
+						st.trackSampleCnt = uint64(sampleCount)
+					}
 					if constSampleSize > 0 && sampleCount > 0 {
 						st.trackDataBytes = constSampleSize * uint64(sampleCount)
 					} else {
@@ -1987,43 +2490,10 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 			}
 		case "colr":
 			bodyLen := payloadEnd - payloadStart
-			if bodyLen >= 7 {
+			if bodyLen >= 4 {
 				buf := make([]byte, bodyLen)
-				if _, err := io.ReadFull(f, buf); err == nil && len(buf) >= 7 {
-					ctype := string(buf[0:4])
-					if ctype == "nclx" || ctype == "nclc" {
-						primaries := binary.BigEndian.Uint16(buf[4:6])
-						transfer := binary.BigEndian.Uint16(buf[6:8])
-						var matrix uint16
-						if len(buf) >= 10 {
-							matrix = binary.BigEndian.Uint16(buf[8:10])
-						}
-						if meta.ColorSpace == "" {
-							switch matrix {
-							case 1:
-								meta.ColorSpace = "bt709"
-							case 5, 6:
-								meta.ColorSpace = "bt470bg"
-							case 9, 10:
-								meta.ColorSpace = "bt2020nc"
-							default:
-								switch primaries {
-								case 1:
-									meta.ColorSpace = "bt709"
-								case 9:
-									meta.ColorSpace = "bt2020"
-								}
-							}
-						}
-						if meta.HDRMode == "" {
-							switch transfer {
-							case 16:
-								meta.HDRMode = "smpte2084"
-							case 18:
-								meta.HDRMode = "arib-std-b67"
-							}
-						}
-					}
+				if _, err := io.ReadFull(f, buf); err == nil && len(buf) >= 4 {
+					applyColrNCLX(buf, meta)
 				}
 			}
 		case "mvhd":
@@ -2078,6 +2548,9 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 					}
 				}
 			}
+		case "udta":
+			parseMP4EncoderBox(f, payloadStart, payloadEnd, meta)
+			parseMP4BoxesWithState(f, payloadStart, payloadEnd, depth+1, meta, st)
 		case "stsd":
 			bodyLen := payloadEnd - payloadStart
 			if bodyLen >= 8 {
@@ -2094,36 +2567,80 @@ func parseMP4BoxesWithState(f *os.File, start int64, end int64, depth int, meta 
 						entryType := string(entry[4:8])
 						switch entryType {
 						case "avc1", "avc3":
+							st.hasVideoSample = true
 							if meta.VCodec == "" {
 								meta.VCodec = "h264"
 							}
+							parseAVCCProfileLevel(entry, meta)
+							applyMP4BtrtBox(entry, false, meta)
+							if okDV, dvLabel := detectDolbyVisionInSampleEntry(entry); okDV && meta.HDRMode == "" {
+								meta.HDRMode = dvLabel
+							}
+							parseSampleEntryColr(entry, meta)
+							parseSampleEntryAVCCColor(entry, meta)
 						case "hev1", "hvc1":
+							st.hasVideoSample = true
 							if meta.VCodec == "" {
 								meta.VCodec = "hevc"
 							}
+							applyMP4BtrtBox(entry, false, meta)
+							if okDV, dvLabel := detectDolbyVisionInSampleEntry(entry); okDV && meta.HDRMode == "" {
+								meta.HDRMode = dvLabel
+							}
+						case "dvh1", "dvhe":
+							st.hasVideoSample = true
+							if meta.VCodec == "" {
+								meta.VCodec = "hevc"
+							}
+							applyMP4BtrtBox(entry, false, meta)
+							if _, dvLabel := detectDolbyVisionInSampleEntry(entry); dvLabel != "" {
+								meta.HDRMode = dvLabel
+							} else if meta.HDRMode == "" {
+								meta.HDRMode = "Dolby Vision"
+							}
 						case "av01":
+							st.hasVideoSample = true
 							if meta.VCodec == "" {
 								meta.VCodec = "av1"
 							}
+							applyMP4BtrtBox(entry, false, meta)
+							if okDV, dvLabel := detectDolbyVisionInSampleEntry(entry); okDV && meta.HDRMode == "" {
+								meta.HDRMode = dvLabel
+							}
 						case "mp4a", "lpcm", "sowt", "twos", "alac", "ac-3", "ec-3", "Opus":
+							applyMP4BtrtBox(entry, true, meta)
 							if meta.ACodec == "" {
 								switch entryType {
 								case "mp4a":
 									meta.ACodec = "aac"
-								case "alac":
-									meta.ACodec = "alac"
-								case "ac-3":
-									meta.ACodec = "ac3"
 								case "ec-3":
 									meta.ACodec = "eac3"
+								case "ac-3":
+									meta.ACodec = "ac3"
 								case "Opus":
 									meta.ACodec = "opus"
+								case "alac":
+									meta.ACodec = "alac"
 								default:
-									meta.ACodec = "pcm"
+									meta.ACodec = entryType
 								}
 							}
-							if sr := extractMP4AudioSampleRate(entry); sr > 0 && meta.ASampleRate == 0 {
-								meta.ASampleRate = sr
+							if meta.ASampleRate == 0 {
+								if sr := extractMP4AudioSampleRate(entry); sr > 0 {
+									meta.ASampleRate = sr
+								}
+							}
+							if entryType == "ec-3" {
+								if okAtmos, src := detectDolbyAtmosInEC3Entry(entry); okAtmos {
+									meta.AudioTags.HasAtmos = true
+									meta.AudioTags.AtmosSource = src
+								} else if !meta.AudioTags.HasDolby51 {
+									meta.AudioTags.HasDolby51 = true
+									meta.AudioTags.Dolby51Source = "mp4:stsd:ec-3"
+								}
+							} else if entryType == "ac-3" && !meta.AudioTags.HasDolby51 {
+								meta.AudioTags.HasDolby51 = true
+								meta.AudioTags.Dolby51Source = "mp4:stsd:ac-3"
 							}
 						}
 						off += entrySize
@@ -2169,6 +2686,13 @@ func extractMP4AudioSampleRate(entry []byte) int {
 		}
 	}
 	return 0
+}
+
+func calcFPSFromSTTS(timescale uint32, totalSamples uint64, totalDuration uint64) float64 {
+	if timescale == 0 || totalSamples == 0 || totalDuration == 0 {
+		return 0
+	}
+	return (float64(totalSamples) * float64(timescale)) / float64(totalDuration)
 }
 
 func parseESDSSampleRate(payload []byte) int {
@@ -2424,6 +2948,121 @@ func parseWAVFile(f *os.File, fileSize int64, meta *nativeMeta) {
 		bytesPerSec := (meta.ABitrateKbps * 1000.0) / 8.0
 		if bytesPerSec > 0 {
 			meta.DurationSec = float64(dataChunkBytes) / bytesPerSec
+		}
+	}
+}
+
+func parseMPEG2PSFile(f *os.File, fileSize int64, meta *nativeMeta) {
+	if f == nil || fileSize < 16 {
+		return
+	}
+	scanLen := fileSize
+	if scanLen > 8*1024*1024 {
+		scanLen = 8 * 1024 * 1024
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return
+	}
+	buf := make([]byte, scanLen)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return
+	}
+	buf = buf[:n]
+
+	fpsTable := [16]float64{
+		0, 23.976, 24, 25, 29.97, 30, 50, 59.94, 60,
+	}
+	mpeg1SR := [4]int{44100, 48000, 32000, 0}
+	mpeg2SR := [4]int{22050, 24000, 16000, 0}
+	mp2Bitrates := [16]int{0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0}
+
+	var foundSeq bool
+	for i := 0; i+12 <= len(buf); i++ {
+		if buf[i] != 0x00 || buf[i+1] != 0x00 || buf[i+2] != 0x01 {
+			continue
+		}
+		sc := buf[i+3]
+
+		if sc == 0xB3 && !foundSeq {
+			foundSeq = true
+			if meta.VCodec == "" {
+				meta.VCodec = "mpeg2video"
+			}
+			w := int(buf[i+4])<<4 | int(buf[i+5]>>4)
+			h := int(buf[i+5]&0x0F)<<8 | int(buf[i+6])
+			if w > 0 && h > 0 && (meta.Width == 0 || meta.Height == 0) {
+				meta.Width = w
+				meta.Height = h
+			}
+			frCode := buf[i+7] & 0x0F
+			if int(frCode) < len(fpsTable) && fpsTable[frCode] > 0 && meta.FPS <= 0 {
+				meta.FPS = fpsTable[frCode]
+			}
+			brUnits := uint32(buf[i+8])<<10 | uint32(buf[i+9])<<2 | uint32(buf[i+10]>>6)
+			if brUnits > 0 && meta.VBitrateKbps <= 0 {
+				meta.VBitrateKbps = float64(brUnits) * 0.4
+			}
+		}
+
+		if sc == 0xB5 && i+5 < len(buf) {
+			extID := (buf[i+4] >> 4) & 0x0F
+			if extID == 2 && i+10 < len(buf) {
+				colorDesc := (buf[i+4] >> 0) & 0x01
+				if colorDesc == 1 {
+					prim := buf[i+5]
+					trc := buf[i+6]
+					mat := buf[i+7]
+					applyColrNCLX([]byte{
+						'n', 'c', 'l', 'x',
+						0, prim,
+						0, trc,
+						0, mat,
+					}, meta)
+				}
+			}
+		}
+
+		if sc >= 0xC0 && sc <= 0xDF && meta.ACodec == "" {
+			pesLen := int(binary.BigEndian.Uint16(buf[i+4 : i+6]))
+			end := i + 6 + pesLen
+			if pesLen <= 0 || end > len(buf) {
+				end = i + 2048
+				if end > len(buf) {
+					end = len(buf)
+				}
+			}
+			for p := i + 6; p+4 <= end; p++ {
+				if buf[p] == 0xFF && (buf[p+1]&0xE0) == 0xE0 {
+					ver := (buf[p+1] >> 3) & 0x03
+					layer := (buf[p+1] >> 1) & 0x03
+					brIdx := (buf[p+2] >> 4) & 0x0F
+					srIdx := (buf[p+2] >> 2) & 0x03
+					if (ver == 3 || ver == 2) && (layer == 2 || layer == 3) && brIdx > 0 && brIdx < 15 && srIdx < 3 {
+						if layer == 2 {
+							meta.ACodec = "mp2"
+						} else {
+							meta.ACodec = "mp1"
+						}
+						if ver == 3 {
+							meta.ASampleRate = mpeg1SR[srIdx]
+						} else {
+							meta.ASampleRate = mpeg2SR[srIdx]
+						}
+						if br := mp2Bitrates[brIdx]; br > 0 && meta.ABitrateKbps <= 0 {
+							meta.ABitrateKbps = float64(br)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if meta.DurationSec <= 0 && meta.VBitrateKbps > 0 && fileSize > 0 {
+		totalKbps := meta.VBitrateKbps + meta.ABitrateKbps
+		if totalKbps > 0 {
+			meta.DurationSec = (float64(fileSize) * 8.0) / (totalKbps * 1000.0)
 		}
 	}
 }
@@ -2870,18 +3509,19 @@ func parseFracFPS(s string) float64 {
 }
 
 type ffprobeStream struct {
-	CodecType   string `json:"codec_type"`
-	CodecName   string `json:"codec_name"`
-	Profile     string `json:"profile"`
-	Level       int    `json:"level"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	RFrameRate  string `json:"r_frame_rate"`
-	AvgFrameRat string `json:"avg_frame_rate"`
-	BitRate     string `json:"bit_rate"`
-	SampleRate  string `json:"sample_rate"`
-	ColorSpace  string `json:"color_space"`
-	ColorTrc    string `json:"color_transfer"`
+	CodecType      string `json:"codec_type"`
+	CodecName      string `json:"codec_name"`
+	Profile        string `json:"profile"`
+	Level          int    `json:"level"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	RFrameRate     string `json:"r_frame_rate"`
+	AvgFrameRate   string `json:"avg_frame_rate"`
+	BitRate        string `json:"bit_rate"`
+	SampleRate     string `json:"sample_rate"`
+	ColorSpace     string `json:"color_space"`
+	ColorPrimaries string `json:"color_primaries"`
+	ColorTrc       string `json:"color_transfer"`
 }
 
 type ffprobeFormat struct {
@@ -2940,7 +3580,7 @@ func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bo
 			if st.Level > 0 && meta.VLevel == "" {
 				meta.VLevel = strconv.Itoa(st.Level)
 			}
-			if fps := parseFracFPS(st.AvgFrameRat); fps > 0 && meta.FPS <= 0 {
+			if fps := parseFracFPS(st.AvgFrameRate); fps > 0 && meta.FPS <= 0 {
 				meta.FPS = fps
 			} else if fps := parseFracFPS(st.RFrameRate); fps > 0 && meta.FPS <= 0 {
 				meta.FPS = fps
@@ -2953,6 +3593,24 @@ func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bo
 			}
 			if (strings.Contains(strings.ToLower(st.ColorTrc), "smpte2084") || strings.Contains(strings.ToLower(st.ColorTrc), "arib-std-b67")) && meta.HDRMode == "" {
 				meta.HDRMode = st.ColorTrc
+			}
+			if meta.ColorSpace == "" {
+				if st.ColorSpace != "" {
+					meta.ColorSpace = st.ColorSpace
+				} else if st.ColorPrimaries != "" {
+					meta.ColorSpace = st.ColorPrimaries
+				}
+			}
+			if meta.HDRMode == "" && st.ColorTrc != "" {
+				trc := strings.ToLower(st.ColorTrc)
+				switch {
+				case strings.Contains(trc, "smpte2084"):
+					meta.HDRMode = "HDR10 (PQ)"
+				case strings.Contains(trc, "arib-std-b67"):
+					meta.HDRMode = "HLG"
+				case strings.Contains(trc, "bt709") || strings.Contains(trc, "bt470") || strings.Contains(trc, "iec61966"):
+					meta.HDRMode = "SDR"
+				}
 			}
 		case "audio":
 			if st.CodecName != "" && meta.ACodec == "" {
@@ -2967,6 +3625,58 @@ func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bo
 		}
 	}
 	return true
+}
+
+func parseAVCCProfileLevel(entry []byte, meta *nativeMeta) {
+	if len(entry) < 16 || meta == nil {
+		return
+	}
+	payload := entry[8:]
+	for i := 0; i+11 <= len(payload); i++ {
+		if string(payload[i+4:i+8]) != "avcC" {
+			continue
+		}
+		avc := payload[i+8:]
+		if len(avc) < 4 || avc[0] != 1 {
+			return
+		}
+		profID := avc[1]
+		levelID := avc[3]
+		if meta.VProfile == "" {
+			switch profID {
+			case 66:
+				meta.VProfile = "Baseline"
+			case 77:
+				meta.VProfile = "Main"
+			case 88:
+				meta.VProfile = "Extended"
+			case 100:
+				meta.VProfile = "High"
+			case 110:
+				meta.VProfile = "High 10"
+			case 122:
+				meta.VProfile = "High 4:2:2"
+			case 244:
+				meta.VProfile = "High 4:4:4 Predictive"
+			}
+		}
+		if meta.VLevel == "" && levelID > 0 {
+			meta.VLevel = strconv.Itoa(int(levelID))
+		}
+		return
+	}
+}
+
+func applyFallbackBitrate(totalBytes uint64, durationSec float64, isAudio bool, meta *nativeMeta) {
+	if totalBytes == 0 || durationSec <= 0 || meta == nil {
+		return
+	}
+	kbps := (float64(totalBytes) * 8.0) / durationSec / 1000.0
+	if isAudio && meta.ABitrateKbps <= 0 {
+		meta.ABitrateKbps = kbps
+	} else if !isAudio && meta.VBitrateKbps <= 0 {
+		meta.VBitrateKbps = kbps
+	}
 }
 
 func runFFmpegAudioCheck(ctx context.Context, filePath string) (string, string, string, bool) {
@@ -3012,7 +3722,6 @@ func processSingleFile(
 	filePath string,
 	info os.FileInfo,
 	tol int64,
-	fast bool,
 	audioCheck bool,
 	doSha256 bool,
 	doXxhash bool,
@@ -3045,59 +3754,53 @@ func processSingleFile(
 		if n > 0 {
 			headSlice = head[:n]
 		}
-		if doSha256 && !fast {
+		if doSha256 {
 			sha256Hex = calcFileSHA256(f)
 		}
 
 		lowerExt := strings.ToLower(strings.TrimPrefix(ext, "."))
 		switch lowerExt {
 		case "jpg", "jpeg":
-			if !fast {
-				parseJPEGFile(f, info.Size(), &meta)
-			}
+			parseJPEGFile(f, info.Size(), &meta)
 		case "png":
-			if !fast {
-				parsePNGFile(f, info.Size(), &meta)
-			}
+			parsePNGFile(f, info.Size(), &meta)
 		case "heic", "heif", "avif":
 			parseHEICBoxes(f, 0, info.Size(), 0, &meta)
 		case "tif", "tiff", "cr2", "nef", "arw", "dng":
-			if !fast {
-				parseTIFFFile(f, info.Size(), &meta)
-			}
+			parseTIFFFile(f, info.Size(), &meta)
 		case "webp":
-			if !fast {
-				parseWebPFile(f, info.Size(), &meta)
-			}
+			parseWebPFile(f, info.Size(), &meta)
 		case "gif":
-			if !fast {
-				parseGIFFile(f, info.Size(), &meta)
-			}
+			parseGIFFile(f, info.Size(), &meta)
 		case "bmp":
-			if !fast {
-				parseBMPFile(f, info.Size(), &meta)
-			}
+			parseBMPFile(f, info.Size(), &meta)
 		case "mp4", "m4v", "mov", "m4a", "3gp":
-			if !fast {
-				st := &mp4ScanState{}
-				parseMP4BoxesWithState(f, 0, info.Size(), 0, &meta, st)
-				if st.videoDurSec > 0 && st.videoDataBytes > 0 && meta.VBitrateKbps <= 0 {
-					meta.VBitrateKbps = (float64(st.videoDataBytes) * 8.0) / (st.videoDurSec * 1000.0)
-				}
-				if st.audioDurSec > 0 && st.audioDataBytes > 0 && meta.ABitrateKbps <= 0 {
-					meta.ABitrateKbps = (float64(st.audioDataBytes) * 8.0) / (st.audioDurSec * 1000.0)
+			st := &mp4ScanState{}
+			parseMP4BoxesWithState(f, 0, info.Size(), 0, &meta, st)
+			videoDur := st.videoDurSec
+			if videoDur <= 0 {
+				videoDur = meta.DurationSec
+			}
+			applyFallbackBitrate(st.videoDataBytes, videoDur, false, &meta)
+			audioDur := st.audioDurSec
+			if audioDur <= 0 {
+				audioDur = meta.DurationSec
+			}
+			applyFallbackBitrate(st.audioDataBytes, audioDur, true, &meta)
+			if meta.VBitrateKbps <= 0 && meta.DurationSec > 0 && info.Size() > 0 {
+				totalKbps := (float64(info.Size()) * 8.0) / meta.DurationSec / 1000.0
+				remKbps := totalKbps - meta.ABitrateKbps
+				if remKbps > 0 {
+					meta.VBitrateKbps = remKbps
 				}
 			}
+			applyFallbackBitrate(st.audioDataBytes, audioDur, true, &meta)
 		case "wav":
-			if !fast {
-				parseWAVFile(f, info.Size(), &meta)
-			}
+			parseWAVFile(f, info.Size(), &meta)
 		case "mp3":
-			if !fast {
-				parseID3v2File(f, info.Size(), &meta)
-				parseMP3AudioHeader(f, info.Size(), &meta)
-			}
-			// MP3-only delimiter filename fallback (fills missing Artist/Album/Title/Track/Year only)
+			parseID3v2File(f, info.Size(), &meta)
+			parseMP3AudioHeader(f, info.Size(), &meta)
+
 			if fnMeta := parseMP3ArtistAlbumTitle(fileName); fnMeta.Matched {
 				if meta.Artist == "" && fnMeta.Artist != "" {
 					meta.Artist = fnMeta.Artist
@@ -3115,14 +3818,15 @@ func processSingleFile(
 					meta.Year = fnMeta.Year
 				}
 			}
+		case "mpg", "mpeg":
+			parseMPEG2PSFile(f, info.Size(), &meta)
 		}
 
-		if !fast {
-			if doHybrid {
-				if h, hErr := buildHybridHash(f, kind); hErr == nil {
-					hybridVal = h
-				}
+		if doHybrid {
+			if h, hErr := buildHybridHash(f, kind); hErr == nil {
+				hybridVal = h
 			}
+
 			if doXxhash {
 				if x, xErr := computeXxHash64(f); xErr == nil {
 					xxhashVal = x
@@ -3131,72 +3835,6 @@ func processSingleFile(
 		}
 	}
 	mismatch := checkExtensionMismatch(ext, headSlice)
-
-	var badges []FeatureBadge
-	addBadge := func(code, tip string) {
-		for _, b := range badges {
-			if strings.EqualFold(b.Code, code) {
-				return
-			}
-		}
-		badges = append(badges, FeatureBadge{Code: code, Tooltip: tip})
-	}
-
-	addBadge("CP", fmt.Sprintf("Chrono-Pulse Helper v%s (%s)", helperVersion, helperRelease))
-
-	if meta.Artist != "" {
-		addBadge("ARTIST:"+meta.Artist, fmt.Sprintf("Artist: %s", meta.Artist))
-	}
-	if meta.Composer != "" {
-		addBadge("COMPOSER:"+meta.Composer, fmt.Sprintf("Composer: %s", meta.Composer))
-	}
-	if !selfContained && !fast && (kind == "image" || kind == "video" || kind == "audio") {
-		if etOk, etPath := hasExiftool(); etOk && isExiftoolFolderReady(etPath) {
-			extSem <- struct{}{}
-			usedExiftool := runExiftoolEnrich(ctx, filePath, &meta)
-			<-extSem
-			if usedExiftool {
-				addBadge("exiftool", "Metadata enriched via exiftool (exiftool_files verified)")
-			}
-		}
-	}
-
-	if !selfContained && !fast && (kind == "video" || kind == "audio") {
-		extSem <- struct{}{}
-		usedFFprobe := runFFprobeEnrich(ctx, filePath, &meta)
-		<-extSem
-		if usedFFprobe {
-			addBadge("ffprobe", "Metadata enriched via ffprobe")
-		}
-	}
-
-	measuredDB := "n/a"
-	peakDB := "n/a"
-	audioFlag := "n/a"
-
-	if !selfContained && !fast && audioCheck && (kind == "video" || kind == "audio") {
-		extSem <- struct{}{}
-		mDB, pDB, aFlg, ok := runFFmpegAudioCheck(ctx, filePath)
-		<-extSem
-		if ok {
-			measuredDB = mDB
-			peakDB = pDB
-			audioFlag = aFlg
-			addBadge("ffmpeg", "Audio loudness analyzed via ffmpeg volumedetect")
-			if aFlg == "MUTE-VOL" {
-				addBadge("MUTE-VOL", fmt.Sprintf("Muted audio detected (%s)", mDB))
-			} else if aFlg == "LOW-VOL" {
-				addBadge("LOW-VOL", fmt.Sprintf("Low volume detected (%s)", mDB))
-			}
-		}
-	}
-
-	if meta.AudioTags.HasAtmos {
-		addBadge("Atmos", meta.AudioTags.AtmosSource)
-	}
-	if meta.AudioTags.HasDolby51 {
-		addBadge("Dolby 5.1", meta.AudioTags.Dolby51Source)
-	}
 
 	roleMask, extCreate, extMod := detectCameraAndFilenameMask(
 		kind,
@@ -3218,27 +3856,22 @@ func processSingleFile(
 
 	eraEst := evaluateEra2000sEstimate(kind, fileName, &meta, extCreate, fsMod)
 	eraEstPtr := &eraEst
-	if eraEst.Matched {
-		tip := "Estimated ~2000s (~2000 DCF era to ~2010)"
-		if len(eraEst.Reasons) > 0 {
-			tip = fmt.Sprintf("Estimated ~2000s (score=%d): %s", eraEst.Score, strings.Join(eraEst.Reasons, ", "))
-		}
-		addBadge(eraEst.Label, tip)
-	}
 
-	if (roleMask & RoleMaskCCTV) != 0 {
-		addBadge("cctv", "CCTV source detected; merit shifted to filename timestamp and duration")
-	}
-	if (roleMask & RoleMaskDashcam) != 0 {
-		addBadge("dashcam", "Dashcam source detected; merit shifted to filename timestamp and duration")
-	}
-	if (roleMask & RoleMaskWebCam) != 0 {
-		addBadge("webCam", "WebCam source detected; merit shifted to filename timestamp and duration")
-	}
-
-	if kind == "video" && meta.Width > 0 && meta.Height > meta.Width {
-		addBadge("Shorts", "Portrait orientation; YouTube Shorts specification applies.")
-	}
+	badges, mbInfo, measuredDB, peakDB, audioFlag := resolveBadgesForFile(
+		ctx,
+		filePath,
+		kind,
+		selfContained,
+		audioCheck,
+		extSem,
+		mb,
+		&meta,
+		roleMask,
+		eraEst,
+		runExiftoolEnrich,
+		runFFprobeEnrich,
+		runFFmpegAudioCheck,
+	)
 
 	primeCreate, primeMod, _, _ := resolveStartAndEndCandidatesWithMask(
 		kind,
@@ -3359,18 +3992,6 @@ func processSingleFile(
 	meta.AudioTags.TrackNumber = meta.TrackNumber
 	meta.AudioTags.Composer = meta.Composer
 	meta.AudioTags.Lyricist = meta.Lyricist
-
-	var mbInfo *MusicBrainzInfo
-	if mb != nil {
-		if meta.Artist != "" && meta.Album != "" {
-			mbInfo = mb.Lookup(ctx, meta.Artist, meta.Album)
-			addBadge("RO", "Read-Only Audit: original file untouched (hash preserved)")
-		} else {
-			mbInfo = &MusicBrainzInfo{Status: "skipped"}
-		}
-	}
-
-	meta.AudioTags.Badges = badges
 
 	return MediaItem{
 		MusicBrainz:   mbInfo,
@@ -3552,7 +4173,6 @@ func main() {
 	recursiveFlag := flag.Bool("recursive", false, "Scan subdirectories recursively")
 	toleranceFlag := flag.Int64("tolerance", 30, "Timestamp sync tolerance in seconds")
 	workersFlag := flag.Int("workers", runtime.NumCPU(), "Number of concurrent worker goroutines")
-	fastFlag := flag.Bool("fast", false, "Skip deeper metadata parsing for faster scanning")
 	audioCheckFlag := flag.Bool("audio-check", false, "Run ffmpeg volumedetect loudness analysis")
 	sha256Flag := flag.Bool("sha256", false, "Compute SHA-256 checksum for each file")
 	xxhashFlag := flag.Bool("xxhash", false, "Compute XXHash64 checksum for each file")
@@ -3562,9 +4182,7 @@ func main() {
 	mbFlag := flag.Bool("musicbrainz", false, "Fetch first-release-date from MusicBrainz (Read-Only; uses mb_cache.json)")
 	mbCacheFlag := flag.String("mb-cache", "", "Optional custom path for MusicBrainz JSON cache file")
 	profileFlag := flag.String("profile", "", "Optional custom path for cpulse_profile.json")
-	debugHEICFlag := flag.Bool("debug-heic", false, "Emit HEIC/HEIF box & Exif debug logs to stderr")
 	flag.Parse()
-	heicDebugEnabled.Store(*debugHEICFlag)
 	tol := *toleranceFlag
 	if tol < 0 {
 		tol = 0
@@ -3714,7 +4332,6 @@ func main() {
 					t.path,
 					t.info,
 					tol,
-					*fastFlag,
 					*audioCheckFlag,
 					*sha256Flag,
 					*xxhashFlag,
