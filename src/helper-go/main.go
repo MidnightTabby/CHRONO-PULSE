@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.79.0"
-	helperRelease          = "1.02.79.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.02.80.0"
+	helperRelease          = "1.02.80.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -371,6 +371,7 @@ type KindBenefitProfile struct {
 type nativeMeta struct {
 	ShootTime       time.Time
 	CreateTime      time.Time
+	YearOnlyCreate  bool
 	CameraModel     string
 	EditingSoftware string
 	Width           int
@@ -3318,9 +3319,10 @@ func parseID3v2File(f *os.File, size int64, meta *nativeMeta) {
 				if meta.CreateTime.IsZero() {
 					if t := parseExifDateStr(txt); !t.IsZero() {
 						meta.CreateTime = t
+						meta.YearOnlyCreate = false
 					} else if len(txt) >= 4 {
 						if yr, err := strconv.Atoi(txt[:4]); err == nil && yr >= 1970 && yr <= 2100 {
-							meta.CreateTime = time.Date(yr, 1, 1, 0, 0, 0, 0, time.Local)
+							meta.YearOnlyCreate = true
 						}
 					}
 				}
@@ -3896,11 +3898,16 @@ func processSingleFile(
 		runFFmpegAudioCheck,
 	)
 
+	tagCreateForEval := meta.CreateTime
+	if meta.YearOnlyCreate {
+		tagCreateForEval = time.Time{}
+	}
+
 	primeCreate, primeMod, _, _ := resolveStartAndEndCandidatesWithMask(
 		kind,
 		roleMask,
 		meta.ShootTime,
-		meta.CreateTime,
+		tagCreateForEval,
 		extCreate,
 		extMod,
 		fsCreate,
@@ -3918,7 +3925,7 @@ func processSingleFile(
 		kind,
 		roleMask,
 		meta.ShootTime,
-		meta.CreateTime,
+		tagCreateForEval,
 		extCreate,
 		fsCreate,
 		fsMod,
@@ -4061,7 +4068,7 @@ func processSingleFile(
 		AudioTags: meta.AudioTags,
 		Tag: TagDates{
 			ShootingDt:      DateField{Text: formatLocalTime(meta.ShootTime), Source: "embedded_tag"},
-			CreateDt:        DateField{Text: formatLocalTime(meta.CreateTime), Source: "embedded_tag"},
+			CreateDt:        DateField{Text: formatLocalTime(tagCreateForEval), Source: "embedded_tag"},
 			WritingHardware: meta.CameraModel,
 			EditingSoftware: meta.EditingSoftware,
 		},
