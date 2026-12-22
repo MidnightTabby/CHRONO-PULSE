@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.78.0"
-	helperRelease          = "1.02.78.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.02.79.0"
+	helperRelease          = "1.02.79.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -961,6 +961,29 @@ func getFileCreateTime(info os.FileInfo, fallback time.Time) time.Time {
 		return pt.Local()
 	}
 	return fallback
+}
+
+func extractMusicBrainzReleaseTime(mb *MusicBrainzInfo) time.Time {
+	if mb == nil {
+		return time.Time{}
+	}
+	return parseMusicBrainzReleaseDate(mb.FirstReleaseDate)
+}
+func parseMusicBrainzReleaseDate(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "n/a") {
+		return time.Time{}
+	}
+	if t := parseExifDateStr(s); !t.IsZero() {
+		return t
+	}
+	loc := time.Local
+	for _, lay := range []string{"2006-01", "2006"} {
+		if t, err := time.ParseInLocation(lay, s, loc); err == nil && !t.IsZero() {
+			return t.Local()
+		}
+	}
+	return time.Time{}
 }
 
 func parseExifDateStr(raw string) time.Time {
@@ -3884,6 +3907,12 @@ func processSingleFile(
 		fsMod,
 		meta.DurationSec,
 	)
+
+	// MUSICBRAINZ に RELEASED がある場合は RESOLVED DATE の CreateDt / ModifiedDt 共に採用
+	if mbRelTime := extractMusicBrainzReleaseTime(mbInfo); !mbRelTime.IsZero() {
+		primeCreate = mbRelTime
+		primeMod = mbRelTime
+	}
 
 	syncStatus, skew := evaluateSyncStatusWithMask(
 		kind,
