@@ -1,0 +1,1834 @@
+<! Release: 1.03.05.0 >
+<!DOCTYPE html>
+<html lang="__LANG_CODE__" data-theme-pref="__THEME_PREF__" data-view-mode="__INIT_MODE__" data-chart-mode="relics">
+<head>
+<meta charset="UTF-8">
+<title>CHRONO-PULSE__DOC_TITLE_STAMP___Ver__SCRIPT_VER_FULL__.html</title>
+<style>
+__EXTERNAL_CSS__
+
+  #statusMsgBox {
+    transition: opacity 0.5s ease;
+    opacity: 1;
+  }
+  #statusMsgBox.is-fading {
+    opacity: 0;
+  }
+
+  /* Keep TOTAL hidden temporarily and lock card pane width to 250px */
+  .summary-pane,
+  html[data-hide-total="1"] .summary-pane {
+    grid-template-columns: 250px minmax(0, 1fr) !important;
+  }
+  .summary-pane > .starters-pair {
+    width: 250px !important;
+    min-width: 250px !important;
+    max-width: 250px !important;
+  }
+  @media (max-width: 820px) {
+    .summary-pane,
+    html[data-hide-total="1"] .summary-pane {
+      grid-template-columns: 1fr !important;
+    }
+    .summary-pane > .starters-pair {
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+    }
+  }
+  .starters-pair {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    align-items: stretch;
+  }
+  html[data-hide-total="1"] #card-TOTAL,
+  #card-TOTAL,
+  #card-TOTAL.is-hidden-temp {
+    display: none !important;
+  }
+  .total-toggle-pill {
+    font-size: 9px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    line-height: 1.4;
+  }
+  .total-toggle-pill:hover {
+    color: var(--text);
+    border-color: var(--accent, #6366f1);
+  }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="title-row">
+    <h2><span class="brand-title">CHRONO-PULSE</span></h2>
+    <div class="mode-switch" id="viewModeSwitch" role="group" aria-label="View mode">
+      <button type="button" data-view-mode="sync">__LBL_SYNC_MODE__</button>
+      <button type="button" data-view-mode="dashboard">__LBL_DASH_MODE__</button>
+    </div>
+    <button type="button" class="status-toggle-btn" id="statusDrawerBtn" aria-expanded="false" aria-controls="statusDrawer">__LBL_STATUS_BTN__ ▾</button>
+    <button type="button" class="chart-sw-toggle" id="chartSwBtn" aria-pressed="false" title="__TITLE_CHART_SW__">__LBL_CHART_SW_BTN__</button>
+    <span class="selected-badge-slot" id="selectedBadgeSlot">
+      <span class="badge locked-badge" id="exportedSelectedBadge" style="display:none;"></span>
+    </span>
+    <span class="export-links">
+      <button type="button" class="export-link" id="dlHtmlBtn">html</button>|<button type="button" class="export-link" id="dlTsvBtn">tsv</button>|<button type="button" class="export-link" id="dlJsonBtn">json(full)</button>|<button type="button" class="__GSHEET_BTN_CLS__" id="dlGsheetBtn" title="__GSHEET_BTN_TIP__" aria-disabled="__GSHEET_ARIA_DISABLED__">GoogleSheet</button>
+    </span>
+    <span class="script-badge-slot">
+      <span class="script-badge disabled" id="scriptBadgeBtn" title="__TITLE_SCRIPT_BTN__">__LBL_SCRIPT_BTN__</span>
+      <a class="script-guide-link is-disabled" id="scriptGuideLink" href="https://github.com/MidnightTabby/MediaDashboard/blob/main/public/How%20to%20Use%20the%20CHRONO-PULSE%20Apply%20Script.md" target="_blank" rel="noopener noreferrer" aria-disabled="true" tabindex="-1">__LBL_GUIDE_LINK__</a>
+    </span>
+  </div>
+
+  <div class="top-center">
+    <div class="mem-warn" id="memWarnBanner" role="alert">__LBL_MEM_WARN__</div>
+  </div>
+
+  <div class="theme-btns" id="themeBtns">
+    <button type="button" data-t="Light">__LBL_LIGHT__</button>
+    <button type="button" data-t="Dark">__LBL_DARK__</button>
+    <button type="button" data-t="Auto">__LBL_AUTO__</button>
+  </div>
+</div>
+
+<div class="status-drawer-wrap" id="statusDrawer">
+  <div class="status-drawer-inner">
+    <div class="status-drawer-card">
+      __DRAWER_BODY_HTML__
+    </div>
+  </div>
+</div>
+
+<div class="summary-pane" id="summaryPane">
+  <div class="starters-pair">
+    <div class="card shown-gauge-card" id="card-SHOWN" role="button" tabindex="0" title="__TITLE_SHOWN_CARD__">
+      <div class="k"><span>__LBL_SHOWN__</span><span class="shown-action-pill" id="shownActionPill">__LBL_LOAD_MORE__</span></div>
+      <div class="starter-num-row">
+        <span class="starter-num-main" id="shownCountVal">__INIT_DISP_FORMATTED__</span>
+        <span class="starter-num-sub" id="shownSubTotal">/ __TOTAL_FORMATTED__</span>
+      </div>
+      <div class="max-fetch-hint">__LBL_MAX_FETCH__: __MAX_SAFE_ROWS_FORMATTED__</div>
+    </div>
+    <div class="card is-hidden-temp" id="card-TOTAL" data-temp-hidden="true">
+      <div class="k"><span>__LBL_TOTAL__</span></div>
+      <div class="starter-num-row">
+        <span class="starter-num-main" id="totalCountVal">__TOTAL_FORMATTED__</span>
+      </div>
+      <div class="total-breakdown-list">
+        <span>__LBL_LOCKED__: __LOCKED__</span>
+        <span>__LBL_PARTIAL__: __PARTIAL__</span>
+        <span>__LBL_DRIFT__: __DRIFT__</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="top5-typefmt-panel" id="top5TypeFormatPanel">
+    <div id="relicsChartView">
+      <div class="top5-typefmt-header"><span>__LBL_TOP5_TITLE__</span><span class="chart-query-tag" id="relicsQueryTag">__LBL_ALL_LOADED_TAG__</span></div>
+      <div class="top5-bar-list" id="relicsBarList"></div>
+    </div>
+    <div id="timeChartView">
+      <div class="top5-typefmt-header"><span>__LBL_CHART_TITLE__</span><span class="chart-query-tag" id="timeQueryTag">__LBL_ALL_LOADED_TAG__</span></div>
+      <div class="top5-bar-list" id="timeBarList"></div>
+    </div>
+  </div>
+</div>
+
+<div class="query-select-bar" id="querySelectBar">
+  <div class="select-cluster">
+    <select id="syncSelect" aria-label="Sync status filter">
+      <option value="">__LBL_ALL__ SYNC (__TOTAL__)</option>
+      <option value="LOCKED">__LBL_LOCKED__ (__LOCKED__)</option>
+      <option value="PARTIAL">__LBL_PARTIAL__ (__PARTIAL__)</option>
+      <option value="DRIFT">__LBL_DRIFT__ (__DRIFT__)</option>
+    </select>
+    <span class="select-count-pill" id="syncSelectCount">__TOTAL__</span>
+  </div>
+
+  <div class="select-cluster">
+    <select id="kindSelect" aria-label="Kind filter">
+__KIND_OPTIONS_HTML__    </select>
+    <span class="select-count-pill" id="kindSelectCount">__TOTAL__</span>
+  </div>
+
+  <div class="select-cluster">
+    <select id="flagSelect" aria-label="Flag badge filter">
+      <option value="">__LBL_ALL__ FLAGS (__TOTAL__)</option>
+      <option value="missmatch">MISMATCH (__MISMATCH_ITEMS__)</option>
+      <option value="gps">GPS (__GPS_ITEMS__)</option>
+      <option value="audio">AUDIO (__AUDIO_ITEMS__)</option>
+    </select>
+    <span class="select-count-pill" id="flagSelectCount">__TOTAL__</span>
+  </div>
+  <div class="select-cluster">
+    <select id="badgeSelect" aria-label="Badge filter">
+      <option value="">__LBL_ALL__ BADGES (__TOTAL__)</option>
+    </select>
+    <span class="select-count-pill" id="badgeSelectCount">__TOTAL__</span>
+  </div>
+  <div class="select-cluster query-search-cluster">
+    <input type="search" id="querySearchInput" placeholder="Query (filename / badge / artist / composer)" autocomplete="off" aria-label="Query text search" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;min-width:220px;">
+  </div>
+
+  <button type="button" class="clear-query-btn" id="clearFilterBtn">__LBL_CLEAR_FILTER__</button>
+</div>
+
+<div class="limit-msg-box" id="limitMsgBox" role="alert">
+  <div class="limit-msg-icon">&#9888;</div>
+  <div class="limit-msg-body" id="limitMsgText"></div>
+</div>
+
+<div class="status-msg-box" id="statusMsgBox" role="status" aria-live="polite">
+  <span class="status-spinner" id="statusSpinner"></span>
+  <span id="statusMsgText"></span>
+</div>
+
+<div class="table-toolbar" id="rowLimitBar">
+  <span>__LBL_ROWS__:</span>
+  <button type="button" class="row-limit-btn" data-row-limit="15">15</button>
+  <button type="button" class="row-limit-btn" data-row-limit="50">50</button>
+  <button type="button" class="row-limit-btn active" data-row-limit="100">100</button>
+</div>
+
+<div class="wrap" id="tblWrap">
+<table id="mpTbl">
+  <thead>
+    <tr class="hdr-top">
+      <th class="sticky-col c-fn" title="__RESOLVED_TARGET__">__RESOLVED_TARGET__</th>
+      <th class="sticky-col c-st"></th>
+      <th class="grp-accent-red" colspan="2">__GRP_RESOLVED_DATE__</th>
+      <th class="grp-accent-red-orange" colspan="1">__GRP_MUSICBRAINZ__</th>
+      <th class="grp-accent-orange" colspan="2">__GRP_EMBEDDED_TAG__</th>
+      <th class="grp-accent-yellow" colspan="2">__GRP_NAME_PARSED__</th>
+      <th class="grp-accent-green" colspan="2">__GRP_FILE_SYSTEM__</th>
+      <th class="grp-accent-blue dash-only" colspan="4">__GRP_GENERAL__</th>
+      <th class="grp-accent-indigo dash-only" colspan="6">__GRP_VIDEO__</th>
+      <th class="grp-accent-violet dash-only" colspan="__AUDIO_GROUP_COLSPAN__">__GRP_AUDIO__</th>
+      <th class="grp-accent-red dash-only" colspan="4">__GRP_STREAM_COMPAT__</th>
+      <th class="grp-accent-orange dash-only" colspan="2">__GRP_SOURCE_TOOL__</th>
+    </tr>
+    <tr class="hdr-sub">
+      <th class="sticky-col c-fn">__COL_FILE_NAME__</th>
+      <th class="sticky-col c-st">__COL_SYNC_STATUS__</th>
+      <th>__COL_CREATED__</th>
+      <th>__COL_MODIFIED__</th>
+      <th>__COL_RELEASED__</th>
+      <th>__COL_CAPTURED__</th>
+      <th>__COL_CREATED__</th>
+      <th>__COL_CREATED__</th>
+      <th>__COL_MODIFIED__</th>
+      <th>__COL_CREATED__</th>
+      <th>__COL_MODIFIED__</th>
+      <th class="dash-only">__COL_TYPE_FORMAT__</th>
+      <th class="dash-only">__COL_BADGES__</th>
+      <th class="dash-only">__COL_FILE_SIZE__</th>
+      <th class="dash-only">__COL_DURATION__</th>
+      <th class="dash-only">__COL_RESOLUTION__</th>
+      <th class="dash-only">__COL_FPS__</th>
+      <th class="dash-only">__COL_CODEC__</th>
+      <th class="dash-only">__COL_BITRATE__</th>
+      <th class="dash-only">__COL_COLOR_SPACE__</th>
+      <th class="dash-only">__COL_HDR__</th>
+      <th class="dash-only">__COL_CODEC__</th>
+      <th class="dash-only">__COL_BITRATE__</th>
+      <th class="dash-only">__COL_SAMPLE_RATE__</th>
+__AUDIO_CHECK_HEADERS__
+      <th class="dash-only">__COL_AUDIO_ARTIST__</th>
+      <th class="dash-only">__COL_AUDIO_ALBUM__</th>
+      <th class="dash-only">__COL_AUDIO_TRACK_NO__</th>
+      <th class="dash-only">__COL_AUDIO_TITLE__</th>
+      <th class="dash-only">__COL_AUDIO_COMPOSER__</th>
+      <th class="dash-only">__COL_AUDIO_LYRICIST__</th>
+      <th class="dash-only">__COL_PROFILE_TIER__</th>
+      <th class="dash-only">__COL_PROGRESSIVE__</th>
+      <th class="dash-only">__COL_CFR__</th>
+      <th class="dash-only">__COL_AUDIO_48K__</th>
+      <th class="dash-only">__COL_DEVICE_CAM__</th>
+      <th class="dash-only">__COL_ENCODER_TOOL__</th>
+    </tr>
+  </thead>
+  <tbody>
+__ROWS_HTML__
+  </tbody>
+</table>
+</div>
+<div class="side-inspector-backdrop" id="sideInspectorBackdrop"></div>
+<aside class="side-inspector-drawer" id="sideInspector" aria-label="File inspector">
+  <div class="demo-insp-top">
+    <div class="demo-insp-left">
+      <span class="demo-status-pill is-locked" id="demoStatusPill">LOCKED</span>
+      <div class="detail-inspector-title" id="detailTitle">__LBL_FILE_INSPECTOR__</div>
+    </div>
+    <div class="demo-nav-group">
+      <button type="button" class="demo-nav-btn" id="detailPrevBtn" title="__TITLE_PREV_ROW__">‹</button>
+      <button type="button" class="demo-nav-btn" id="detailNextBtn" title="__TITLE_NEXT_ROW__">›</button>
+      <button type="button" class="demo-nav-btn" id="detailCloseBtn" title="__TITLE_CLOSE__">✕</button>
+    </div>
+  </div>
+
+  <div class="demo-fullpath-line" id="detailFullPath"></div>
+  <span class="detail-pin-tag" id="detailPinTag" style="display:none;">__LBL_PINNED__</span>
+__PREVIEW_BOX_HTML__
+  <div class="demo-tab-bar" role="tablist" aria-label="Inspector tab">
+    <button type="button" class="demo-tab-btn active" id="tabTimeOrderBtn" role="tab" aria-selected="true" data-insp-tab="timeline">__LBL_TAB_TIMELINE__</button>
+    <button type="button" class="demo-tab-btn" id="tabSummaryBtn" role="tab" aria-selected="false" data-insp-tab="summary">__LBL_TAB_SUMMARY__</button>
+  </div>
+
+  <div id="inspTabTimeline" class="time-order-box">
+    <div class="time-order-head">
+      <div>
+        <div class="time-order-title">__LBL_TIME_ORDER_HDR__</div>
+        <div class="time-order-sub" id="timeOrderSyncHint"></div>
+      </div>
+      <div class="duration-external-pill" id="durationExternalPill">
+        <span>__COL_DURATION__</span>
+        <strong id="externalDurationVal">n/a</strong>
+      </div>
+      <div class="trust-badge-pill is-low" id="trustBadgePill"></div>
+    </div>
+    <div class="dual-axis-header">
+      <span>__LBL_SOURCE__</span>
+      <div class="dual-pane-hdr"><span>← __COL_CREATED__</span><span>IN</span></div>
+      <div class="dual-pane-hdr"><span>__COL_MODIFIED__</span><span>OUT →</span></div>
+    </div>
+    <div id="relTimelineLanes"></div>
+  </div>
+
+  <div id="inspTabSummary" style="display:none;">
+    <div class="demo-chip-row" id="demoSummaryChips"></div>
+    <div class="detail-list" id="detailGrid"></div>
+  </div>
+</aside>
+<div class="endpoint-tip" id="endpointTooltip" role="tooltip"></div>
+
+<script>
+(function () {
+  var MAX_SAFE_ROWS = __JS_MAX_SAFE_ROWS__;
+  var HOVER_DELAY_MS = __JS_HOVER_DELAY_MS__;
+  var OUT_PREFIX = __JS_PREFIX_LITERAL__;
+  var INIT_MODE = __JS_INIT_MODE_LITERAL__;
+  var GSHEET_NOT_CONFIGURED_MSG = __JS_GS_NOT_CFG_MSG__;
+  var RAW_HELPER_JSON_B64 = "__JS_RAW_HELPER_JSON_B64__";
+  var FULL_TSV_B64 = "__JS_FULL_TSV_B64__";
+  var I18N = __JS_I18N_MAP__;
+  var HELPER_PS1_MAJOR_MISMATCH = __JS_HELPER_MISMATCH_BOOL__;
+  var HELPER_MISMATCH_MSG = __JS_HELPER_MISMATCH_MSG__;
+  var AGE_TOP5_DATA = __AGE_TOP5_JSON__;
+  var USER_BIRTH_YEAR_DATA = __USER_BIRTH_YEAR_JSON__;
+  var GSHEET_CFG = {
+    enabled: __JS_GS_ENABLED__,
+    webAppUrl: __JS_GS_WEB_APP_URL__,
+    spreadsheetId: __JS_GS_SPREADSHEET_ID__,
+    chunkSize: __JS_GS_CHUNK_SIZE__
+  };
+  var BRIDGE_CFG = {
+    enabled: __JS_ENABLE_PREVIEW__,
+    port: __JS_BRIDGE_PORT__,
+    token: __JS_BRIDGE_TOKEN_LITERAL__
+  };
+  var TOP_HDR_ROW = __JS_TOP_HEADER_ROW__;
+  var SUB_HDR_ROW = __JS_SUB_HEADER_ROW__;
+  var LIFE_STAGE_REGEX_MAP = __JS_LIFE_STAGE_REGEX_MAP__;
+
+  var THEME_STORAGE_KEY = "chrono_pulse_theme_pref";
+  var mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  var connectorTimer = null;
+  var bridgeHeartbeatTimer = null;
+  var GUIDE_MD_URL = "https://github.com/MidnightTabby/MediaDashboard/blob/main/public/How%20to%20Use%20the%20CHRONO-PULSE%20Apply%20Script.md";
+  var scriptLocked = false;
+
+  function t(key) {
+    return (I18N && Object.prototype.hasOwnProperty.call(I18N, key) && I18N[key]) ? I18N[key] : key;
+  }
+
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function normalizeText(v) {
+    if (v == null) return "";
+    var s = String(v).trim();
+    if (!s || /^(n\/a|na|none|null|unknown|und|-)$/i.test(s)) return "";
+    return s;
+  }
+
+  function getStrPath(obj, keys) {
+    if (!obj || !keys) return "";
+    var cur = obj;
+    for (var i = 0; i < keys.length; i++) {
+      if (cur == null) return "";
+      cur = cur[keys[i]];
+    }
+    if (cur == null) return "";
+    if (typeof cur === "object" && cur.text != null) return normalizeText(cur.text);
+    return normalizeText(cur);
+  }
+
+  function pickFirstNonEmpty(candidates) {
+    for (var i = 0; i < candidates.length; i++) {
+      var v = normalizeText(candidates[i]);
+      if (v) return v;
+    }
+    return "";
+  }
+
+  function parseFilenameDateText(rawName) {
+    var name = String(rawName || "").replace(/\.[^.]+$/, "");
+    var m = name.match(/(?:^|[^0-9])(20\d{2}|19\d{2})[-_]?([01]\d)[-_. ]?([0-3]\d)(?:[T_\- ]?([0-2]\d)[:_.-]?([0-5]\d)(?:[:_.-]?([0-5]\d))?)?(?:[^0-9]|$)/);
+    if (!m) return "";
+    var out = m[1] + "-" + m[2] + "-" + m[3];
+    if (m[4] && m[5]) {
+      out += " " + m[4] + ":" + m[5] + (m[6] ? ":" + m[6] : ":00");
+    }
+    return out;
+  }
+
+  function decodeUtf8Base64(b64) {
+    if (!b64) return "";
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+
+  function downloadText(filename, content, mime) {
+    var blob = new Blob([content], { type: mime || "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function buildBridgeUrl(endpoint, filePath) {
+    if (!BRIDGE_CFG || !BRIDGE_CFG.enabled || !BRIDGE_CFG.port || !BRIDGE_CFG.token) return "";
+    var url = "http://127.0.0.1:" + BRIDGE_CFG.port + "/" + endpoint + "?token=" + encodeURIComponent(BRIDGE_CFG.token);
+    if (filePath) url += "&path=" + encodeURIComponent(filePath);
+    return url;
+  }
+
+  function startBridgeHeartbeat() {
+    if (bridgeHeartbeatTimer || !BRIDGE_CFG || !BRIDGE_CFG.enabled || !BRIDGE_CFG.port || !BRIDGE_CFG.token) return;
+    var ping = function () {
+      var url = buildBridgeUrl("ping", "");
+      if (!url) return;
+      fetch(url, { cache: "no-store" }).catch(function () {});
+    };
+    ping();
+    bridgeHeartbeatTimer = setInterval(ping, 8000);
+  }
+
+  function clearLivePreview(statusText) {
+    var statusEl = document.getElementById("livePreviewStatus");
+    var stageEl = document.getElementById("livePreviewStage");
+    var clearBtn = document.getElementById("liveClearFileBtn");
+    if (stageEl) stageEl.innerHTML = "";
+    if (statusEl) statusEl.textContent = statusText || t("NO_FILE_SELECTED");
+    if (clearBtn) clearBtn.style.display = "none";
+  }
+
+  function renderLivePreview(filePath) {
+    var statusEl = document.getElementById("livePreviewStatus");
+    var stageEl = document.getElementById("livePreviewStage");
+    var clearBtn = document.getElementById("liveClearFileBtn");
+    if (!statusEl || !stageEl) return;
+
+    if (!BRIDGE_CFG || !BRIDGE_CFG.enabled || !BRIDGE_CFG.port || !BRIDGE_CFG.token) {
+      clearLivePreview(t("BRIDGE_DISABLED"));
+      return;
+    }
+    if (!filePath) {
+      clearLivePreview(t("NO_FILE_PATH"));
+      return;
+    }
+
+    var ext = (filePath.split(".").pop() || "").toLowerCase();
+    var src = buildBridgeUrl("preview", filePath);
+    stageEl.innerHTML = "";
+
+    var mediaEl = null;
+    if (/^(jpg|jpeg|png|gif|webp|bmp)$/.test(ext)) {
+      mediaEl = document.createElement("img");
+      mediaEl.className = "live-preview-img";
+      mediaEl.src = src;
+    } else if (/^(mp4|m4v|mov|webm)$/.test(ext)) {
+      mediaEl = document.createElement("video");
+      mediaEl.className = "live-preview-media";
+      mediaEl.controls = true;
+      mediaEl.preload = "metadata";
+      mediaEl.src = src;
+    } else if (/^(mp3|m4a|aac|wav|ogg|flac)$/.test(ext)) {
+      mediaEl = document.createElement("audio");
+      mediaEl.className = "live-preview-audio";
+      mediaEl.controls = true;
+      mediaEl.preload = "metadata";
+      mediaEl.src = src;
+    } else if (ext === "pdf") {
+      mediaEl = document.createElement("iframe");
+      mediaEl.className = "live-preview-pdf";
+      mediaEl.src = src;
+    } else {
+      clearLivePreview(t("PREVIEW_UNAVAILABLE") + " ." + ext);
+      return;
+    }
+
+    mediaEl.addEventListener("error", function () {
+      statusEl.textContent = "Preview failed to load.";
+    });
+    stageEl.appendChild(mediaEl);
+    statusEl.textContent = t("SOURCE_PREFIX") + ": " + filePath;
+    if (clearBtn) clearBtn.style.display = "";
+  }
+
+  var statusBannerTimer = null;
+  var statusBannerHideTimer = null;
+
+  function showStatusBanner(msg, state) {
+    var box = document.getElementById("statusMsgBox");
+    var txt = document.getElementById("statusMsgText");
+    if (!box || !txt) return;
+
+    if (statusBannerTimer) { clearTimeout(statusBannerTimer); statusBannerTimer = null; }
+    if (statusBannerHideTimer) { clearTimeout(statusBannerHideTimer); statusBannerHideTimer = null; }
+
+    txt.textContent = msg || "";
+    box.classList.remove("is-success", "is-error", "is-fading");
+    if (state === "success") box.classList.add("is-success");
+    if (state === "error") box.classList.add("is-error");
+    box.classList.add("show");
+
+    if (state === "success" || state === "error") {
+      var delay = (state === "error") ? 8000 : 4000;
+      statusBannerTimer = setTimeout(function () {
+        box.classList.add("is-fading");
+        statusBannerHideTimer = setTimeout(function () {
+          box.classList.remove("show", "is-fading", "is-success", "is-error");
+        }, 520);
+      }, delay);
+    }
+  }
+
+  function applyThemePref(pref) {
+    var mode = (pref === "Light" || pref === "Dark" || pref === "Auto") ? pref : "Auto";
+    var effective = mode;
+    if (mode === "Auto") {
+      effective = (mediaDark && mediaDark.matches) ? "Dark" : "Light";
+    }
+    document.documentElement.setAttribute("data-theme-pref", mode);
+    document.documentElement.setAttribute("data-theme", effective.toLowerCase());
+    try { localStorage.setItem(THEME_STORAGE_KEY, mode); } catch (e) {}
+
+    var btns = document.querySelectorAll("#themeBtns [data-t]");
+    for (var i = 0; i < btns.length; i++) {
+      var val = btns[i].getAttribute("data-t");
+      btns[i].classList.toggle("active", val === mode);
+    }
+  }
+
+  function syncChartModeUi() {
+    var cur = document.documentElement.getAttribute("data-chart-mode") || "relics";
+    var cssMode = (cur === "chart" || cur === "time") ? "chart" : "relics";
+    document.documentElement.setAttribute("data-chart-mode", cssMode);
+    var btn = document.getElementById("chartSwBtn");
+    if (btn) {
+      var isChart = (cssMode === "chart");
+      btn.classList.toggle("is-chart-active", isChart);
+      btn.setAttribute("aria-pressed", isChart ? "true" : "false");
+    }
+  }
+
+  function postGsheetChunk(payload, cb) {
+    if (!GSHEET_CFG || !GSHEET_CFG.enabled || !GSHEET_CFG.webAppUrl) {
+      if (cb) cb(new Error(GSHEET_NOT_CONFIGURED_MSG || "GoogleSheet is not configured."));
+      return;
+    }
+    fetch(GSHEET_CFG.webAppUrl, {
+      method: "POST",
+      mode: "no-cors",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    }).then(function () {
+      if (cb) cb(null);
+    }).catch(function (err) {
+      if (cb) cb(err);
+    });
+  }
+
+  var RAW_HELPER_JSON_TEXT = decodeUtf8Base64(RAW_HELPER_JSON_B64);
+  var FULL_TSV_TEXT = decodeUtf8Base64(FULL_TSV_B64);
+
+  var rawItems = [];
+  try {
+    if (RAW_HELPER_JSON_TEXT) {
+      var parsed = JSON.parse(RAW_HELPER_JSON_TEXT);
+      rawItems = Array.isArray(parsed) ? parsed : [parsed];
+    }
+  } catch (e) {
+    rawItems = [];
+  }
+
+  var META_BY_KEY = (function buildMetaIndexMap() {
+    var map = Object.create(null);
+    for (var i = 0; i < rawItems.length; i++) {
+      var r = rawItems[i];
+      if (!r) continue;
+      var fn = normalizeText(r.file_name);
+      var full = pickFirstNonEmpty([r.full_name, r.path, fn]);
+      if (full && !map[full]) map[full] = r;
+      if (fn && !map[fn]) map[fn] = r;
+    }
+    return map;
+  })();
+
+  function getRowPath(tr) {
+    if (!tr) return "";
+    return pickFirstNonEmpty([
+      tr.getAttribute("data-fullpath"),
+      tr.getAttribute("data-path"),
+      (tr.querySelector("td.c-fn") && tr.querySelector("td.c-fn").getAttribute("title"))
+    ]);
+  }
+
+  function getRowMeta(tr, cells) {
+    var fp = getRowPath(tr);
+    var fn = (cells && cells[0]) ? normalizeText(cells[0]) : "";
+    if (fp && META_BY_KEY[fp]) return META_BY_KEY[fp];
+    if (fn && META_BY_KEY[fn]) return META_BY_KEY[fn];
+    return null;
+  }
+
+  var tbody = document.querySelector("#mpTbl tbody");
+  var allTrs = tbody ? Array.prototype.slice.call(tbody.querySelectorAll("tr")) : [];
+  var rowLimit = 100;
+  var extraLoaded = 0;
+  var activeSync = "";
+  var activeKind = "";
+  var activeFlag = "";
+  var activeBadge = "";
+  var activeQuery = "";
+  var currentMatchedTrs = allTrs.slice();
+
+  function getRowYear(tr) {
+    var tds = tr ? tr.querySelectorAll("td") : null;
+    if (!tds || tds.length < 3) return "n/a";
+    var txt = (tds[2].textContent || "").trim();
+    var m = txt.match(/\b(19\d\d|20\d\d)\b/);
+    return m ? m[1] : "n/a";
+  }
+
+  function getRowTypeFmt(tr) {
+    var kind = (tr.getAttribute("data-kind") || "file").toLowerCase();
+    var badge = tr.querySelector(".badge-kind");
+    if (badge) {
+      var txt = (badge.textContent || "").trim().toLowerCase();
+      if (txt) return txt;
+    }
+    return kind;
+  }
+
+  function getRowVisibleBadges(tr) {
+    var out = [];
+    if (!tr) return out;
+    var badges = tr.querySelectorAll("td:nth-child(13) .badge");
+    for (var j = 0; j < badges.length; j++) {
+      var code = (badges[j].textContent || "").trim();
+      if (!code || code === "dup" || /^(video|image|audio|document|file)(\s*\/.*)?$/i.test(code)) continue;
+      if (out.indexOf(code) === -1) out.push(code);
+    }
+    return out;
+  }
+
+  function normalizeBadgeKeyForSummary(code) {
+    var s = String(code || "").trim();
+    if (!s) return "";
+    // Remove numeric age index prefix (e.g. "19: COLLEGE" -> "COLLEGE", "-1: PRE BIRTH" -> "PRE BIRTH")
+    var stripped = s.replace(/^-?\d+\s*:\s*/, "").trim();
+    return stripped || s;
+  }
+
+  function populateBadgeSelect() {
+    var badgeSel = document.getElementById("badgeSelect");
+    if (!badgeSel) return;
+    var counts = {};
+    for (var i = 0; i < allTrs.length; i++) {
+      var badges = getRowVisibleBadges(allTrs[i]);
+      for (var j = 0; j < badges.length; j++) {
+        var code = badges[j];
+        counts[code] = (counts[code] || 0) + 1;
+      }
+    }
+    var keys = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
+    var current = badgeSel.value;
+    while (badgeSel.options.length > 1) badgeSel.remove(1);
+    for (var k = 0; k < keys.length; k++) {
+      var opt = document.createElement("option");
+      opt.value = keys[k];
+      opt.textContent = keys[k] + " (" + counts[keys[k]] + ")";
+      badgeSel.appendChild(opt);
+    }
+    if (current) {
+      var hasCurrent = false;
+      for (var o = 0; o < badgeSel.options.length; o++) {
+        if (badgeSel.options[o].value === current) { hasCurrent = true; break; }
+      }
+      badgeSel.value = hasCurrent ? current : "";
+    }
+  }
+
+  function buildYearAgeMetaMap(yearEntries) {
+    var map = Object.create(null);
+    if (typeof USER_BIRTH_YEAR_DATA !== "number" || isNaN(USER_BIRTH_YEAR_DATA)) return map;
+    var stageLabels = {
+      pre_birth: "Pre-birth",
+      newborn: "Newborn",
+      toddler: "Toddler",
+      elementary: "Elementary",
+      middle_school: "Middle school",
+      college: "College"
+    };
+    for (var i = 0; i < yearEntries.length; i++) {
+      var yrStr = String(yearEntries[i][0] || "");
+      if (!/^\d{4}$/.test(yrStr)) continue;
+      var yr = parseInt(yrStr, 10);
+      var age = yr - USER_BIRTH_YEAR_DATA;
+      var stage = "";
+      if (age < 0) stage = "pre_birth";
+      else if (age === 0) stage = "newborn";
+      else if (age <= 5) stage = "toddler";
+      else if (age <= 11) stage = "elementary";
+      else if (age <= 14) stage = "middle_school";
+      else stage = "college";
+      var regex = (LIFE_STAGE_REGEX_MAP && LIFE_STAGE_REGEX_MAP[stage]) ? LIFE_STAGE_REGEX_MAP[stage] : "";
+      var label = (I18N && I18N["LIFE_STAGE_" + stage.toUpperCase()]) || stageLabels[stage] || stage;
+      var agePad = String(Math.max(0, age)).padStart(2, "0");
+      map[yrStr] = {
+        rel_year: yr,
+        age_approx: age,
+        age_pad: agePad,
+        life_stage: stage,
+        label: label,
+        regex: regex
+      };
+    }
+    return map;
+  }
+
+  function buildRelicMetaMap() {
+    var map = Object.create(null);
+    if (!Array.isArray(AGE_TOP5_DATA)) return map;
+    for (var i = 0; i < AGE_TOP5_DATA.length; i++) {
+      var item = AGE_TOP5_DATA[i];
+      if (item && item.key) map[String(item.key)] = item;
+    }
+    return map;
+  }
+
+  function formatHelperAgeMeta(item) {
+    if (!item || typeof item !== "object") return "";
+    const rawAge = (item.age_approx !== undefined && item.age_approx !== null && item.age_approx !== "")
+      ? Number(item.age_approx)
+      : null;
+    const stage = String(item.life_stage || "")
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toUpperCase();
+
+    if (rawAge !== null && !Number.isNaN(rawAge) && stage) {
+      return `${rawAge}: ${stage}`;
+    }
+    if (rawAge !== null && !Number.isNaN(rawAge)) {
+      return String(rawAge);
+    }
+    return stage || String(item.age_label || "");
+  }
+
+  function formatAgeMetaLabel(ageObj) {
+    if (!ageObj) return "";
+    if (typeof ageObj === "string") return ageObj;
+    var yr = ageObj.rel_year != null ? ageObj.rel_year : (ageObj.year != null ? ageObj.year : "");
+    var age = ageObj.age_approx != null ? ageObj.age_approx : (ageObj.age != null ? ageObj.age : "");
+    var stageLabel = String(ageObj.label || "").trim();
+    if (!stageLabel) {
+      var stageRaw = String(ageObj.life_stage || ageObj.stage || "").trim();
+      stageLabel = stageRaw ? (stageRaw.charAt(0).toUpperCase() + stageRaw.slice(1).replace(/_/g, " ")) : "";
+    }
+    var head = (yr !== "" && age !== "") ? (yr + " (" + age + ")") : (yr !== "" ? String(yr) : "");
+    return (head + (stageLabel ? " " + stageLabel : "")).trim();
+  }
+
+  function formatAgeKindMeta(metaObj) {
+    if (!metaObj || typeof metaObj !== "object") return "";
+    var badgeSummary = normalizeText(metaObj.badge_summary);
+    if (badgeSummary) return badgeSummary;
+    var rawAge = (metaObj.age_approx != null && metaObj.age_approx !== "")
+      ? Number(metaObj.age_approx)
+      : NaN;
+    var agePart = !isNaN(rawAge) ? (rawAge + "歳") : "";
+
+    var stageRaw = String(
+      metaObj.label || metaObj.life_stage || metaObj.stage || ""
+    ).replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+
+    var ageLabelFallback = normalizeText(metaObj.age_label);
+    if (!agePart && !stageRaw) return ageLabelFallback;
+
+    if (agePart && stageRaw) return agePart + " / " + stageRaw;
+    if (agePart) return agePart;
+    return stageRaw;
+  }
+
+  function renderBarList(containerId, entries, onClickEntry, metaByKey, isChart, totalCount) {
+    var el = document.getElementById(containerId);
+    if (!el) return;
+    el.innerHTML = "";
+    if (!entries || entries.length === 0) {
+      el.innerHTML = "<div class='top5-bar-empty'>" + escHtml(t("NO_ITEMS")) + "</div>";
+      return;
+    }
+    var maxVal = entries[0][1] || 1;
+    var denom = (typeof totalCount === "number" && totalCount > 0) ? totalCount : (currentMatchedTrs.length || 1);
+    var fillCls = isChart ? "top5-bar-fill is-chart" : "top5-bar-fill";
+    for (var i = 0; i < entries.length; i++) {
+      var label = entries[i][0];
+      var cnt = entries[i][1];
+      var pct = Math.max(4, Math.round((cnt / maxVal) * 100));
+      var ratioTxt = ((cnt / denom) * 100).toFixed(2) + "%";
+      var metaObj = (metaByKey && metaByKey[label]) ? metaByKey[label] : null;
+      var metaTxt = formatAgeKindMeta(metaObj);
+
+      var row = document.createElement("div");
+      row.className = "top5-bar-row";
+      row.style.cursor = "pointer";
+      row.innerHTML =
+        "<span class='top5-bar-label-left'></span>" +
+        "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
+        "<span class='top5-bar-stat'>" +
+          "<span class='top5-bar-val'>" + cnt.toLocaleString() + "</span>" +
+          "<span class='top5-bar-pct'>(" + escHtml(ratioTxt) + ")</span>" +
+          "<em class='top5-age-label'></em>" +
+        "</span>" +
+        "<span class='top5-meta'></span>";
+      var lblEl = row.querySelector(".top5-bar-label-left");
+      lblEl.textContent = label;
+      lblEl.title = label;
+
+      var ageEl = row.querySelector(".top5-age-label");
+      var ageLabelText = metaObj ? normalizeText(metaObj.age_label) : "";
+      if (ageEl && ageLabelText) {
+        ageEl.textContent = ageLabelText;
+      }
+
+      var metaEl = row.querySelector(".top5-meta");
+      metaEl.textContent = metaTxt;
+      if (!metaEl.textContent && ageLabelText) {
+        metaEl.textContent = ageLabelText;
+      }
+      if (metaTxt || ageLabelText) {
+        metaEl.title = formatAgeMetaLabel(metaObj) || metaTxt || ageLabelText;
+      }
+
+      (function (lbl) {
+        row.addEventListener("click", function () {
+          if (typeof onClickEntry === "function") onClickEntry(lbl);
+        });
+      })(label);
+      el.appendChild(row);
+    }
+  }
+
+  function updateScriptButtonState() {
+    var btn = document.getElementById("scriptBadgeBtn");
+    var guideLink = document.getElementById("scriptGuideLink");
+    var canGenerate = (!scriptLocked) && (activeSync === "PARTIAL" || activeSync === "DRIFT") && (currentMatchedTrs.length >= 1);
+    if (btn) {
+      btn.classList.toggle("disabled", !canGenerate);
+      btn.setAttribute("aria-disabled", canGenerate ? "false" : "true");
+    }
+    if (guideLink) {
+      guideLink.classList.toggle("is-disabled", !canGenerate);
+      guideLink.setAttribute("aria-disabled", canGenerate ? "false" : "true");
+      guideLink.setAttribute("tabindex", canGenerate ? "0" : "-1");
+    }
+  }
+
+  function updateCards(shown, matchedCount) {
+    var shownCard = document.getElementById("card-SHOWN");
+    var shownEl = document.getElementById("shownCountVal");
+    var subEl = document.getElementById("shownSubTotal");
+    var pill = document.getElementById("shownActionPill");
+    if (shownEl) shownEl.textContent = shown.toLocaleString();
+    if (subEl) subEl.textContent = "/ " + matchedCount.toLocaleString();
+
+    var limitReached = (shown >= MAX_SAFE_ROWS) || (allTrs.length >= MAX_SAFE_ROWS && shown >= MAX_SAFE_ROWS);
+    var pct = matchedCount > 0 ? Math.min(100, Math.round((shown / matchedCount) * 100)) : 0;
+    if (shownCard) {
+      shownCard.style.setProperty("--fill-pct", pct + "%");
+      shownCard.classList.toggle("is-limit-reached", limitReached);
+      shownCard.setAttribute("aria-disabled", limitReached ? "true" : "false");
+    }
+    if (pill) {
+      if (limitReached) pill.textContent = t("LIMIT");
+      else if (shown < matchedCount) pill.textContent = t("+500");
+      else pill.textContent = t("ALL");
+    }
+
+    var limitBox = document.getElementById("limitMsgBox");
+    var limitTxt = document.getElementById("limitMsgText");
+    if (limitBox && limitTxt) {
+      if (limitReached) {
+        limitTxt.textContent = t("LIMIT_BOX_MSG")
+          .replace(/\{LIMIT\}/g, MAX_SAFE_ROWS.toLocaleString())
+          .replace(/\{TOTAL\}/g, allTrs.length.toLocaleString());
+        limitBox.classList.add("show");
+      } else {
+        limitBox.classList.remove("show");
+      }
+    }
+  }
+
+  function buildTopBadgeSummaryByKey(matchedTrs, keyFn) {
+    var countsByKey = Object.create(null);
+    for (var i = 0; i < matchedTrs.length; i++) {
+      var tr = matchedTrs[i];
+      var key = keyFn(tr);
+      if (!key) continue;
+      if (!countsByKey[key]) countsByKey[key] = Object.create(null);
+      var badges = getRowVisibleBadges(tr);
+      var seenForRow = Object.create(null);
+      for (var j = 0; j < badges.length; j++) {
+        var b = normalizeBadgeKeyForSummary(badges[j]);
+        if (!b || seenForRow[b]) continue;
+        seenForRow[b] = true;
+        countsByKey[key][b] = (countsByKey[key][b] || 0) + 1;
+      }
+    }
+    var summaryByKey = Object.create(null);
+    var keys = Object.keys(countsByKey);
+    for (var k = 0; k < keys.length; k++) {
+      var keyName = keys[k];
+      var map = countsByKey[keyName];
+      var topBadge = Object.keys(map)
+        .map(function (bKey) { return [bKey, map[bKey]]; })
+        .sort(function (a, b) { return b[1] - a[1]; })[0];
+      summaryByKey[keyName] = topBadge ? topBadge[0] : "";
+    }
+    return summaryByKey;
+  }
+
+  function updateSummaryPane(matchedTrs) {
+    var typeMap = {};
+    var yearMap = {};
+    for (var i = 0; i < matchedTrs.length; i++) {
+      var tr = matchedTrs[i];
+      var tf = getRowTypeFmt(tr);
+      typeMap[tf] = (typeMap[tf] || 0) + 1;
+
+      var yr = getRowYear(tr);
+      yearMap[yr] = (yearMap[yr] || 0) + 1;
+    }
+
+    var top5Types = Object.keys(typeMap)
+      .map(function (k) { return [k, typeMap[k]]; })
+      .sort(function (a, b) { return b[1] - a[1]; })
+      .slice(0, 5);
+
+    var topYears = Object.keys(yearMap)
+      .map(function (k) { return [k, yearMap[k]]; })
+      .sort(function (a, b) { return b[1] - a[1]; })
+      .slice(0, 5);
+
+    var relicMeta = buildRelicMetaMap();
+    var typeBadgeSummary = buildTopBadgeSummaryByKey(matchedTrs, getRowTypeFmt);
+    for (var tIdx = 0; tIdx < top5Types.length; tIdx++) {
+      var tKey = top5Types[tIdx][0];
+      var prevRel = relicMeta[tKey] || {};
+      relicMeta[tKey] = {
+        key: prevRel.key || tKey,
+        age_approx: prevRel.age_approx,
+        life_stage: prevRel.life_stage,
+        label: prevRel.label,
+        age_label: prevRel.age_label,
+        badge_summary: typeBadgeSummary[tKey] || ""
+      };
+    }
+
+    var yearMeta = buildYearAgeMetaMap(topYears);
+    var yearBadgeSummary = buildTopBadgeSummaryByKey(matchedTrs, getRowYear);
+    for (var yIdx = 0; yIdx < topYears.length; yIdx++) {
+      var yKey = topYears[yIdx][0];
+      var prevYr = yearMeta[yKey] || {};
+      yearMeta[yKey] = {
+        rel_year: prevYr.rel_year,
+        age_approx: prevYr.age_approx,
+        age_pad: prevYr.age_pad,
+        life_stage: prevYr.life_stage,
+        label: prevYr.label,
+        regex: prevYr.regex,
+        badge_summary: yearBadgeSummary[yKey] || ""
+      };
+    }
+
+    var qInput = document.getElementById("querySearchInput");
+    var tagText = (activeSync || activeKind || activeFlag || activeBadge || (qInput && qInput.value.trim()))
+      ? t("Active filter")
+      : t("ALL");
+
+    var rTag = document.getElementById("relicsQueryTag");
+    var tTag = document.getElementById("timeQueryTag");
+    if (rTag) rTag.textContent = tagText;
+    if (tTag) tTag.textContent = tagText;
+
+    var kindSel = document.getElementById("kindSelect");
+    renderBarList("relicsBarList", top5Types, function (label) {
+      var kindPart = label.split("/")[0];
+      if (kindSel) {
+        var hasOpt = false;
+        for (var i = 0; i < kindSel.options.length; i++) {
+          if (kindSel.options[i].value === kindPart) { hasOpt = true; break; }
+        }
+        activeKind = hasOpt ? kindPart : "";
+        kindSel.value = activeKind;
+      }
+      if (qInput && (!kindSel || !activeKind)) {
+        activeQuery = label.toLowerCase();
+        qInput.value = label;
+      }
+      extraLoaded = 0;
+      renderRows();
+    }, relicMeta, false);
+
+    var denomCount = matchedTrs.length;
+    renderBarList("timeBarList", topYears, function (yr) {
+      if (!qInput) return;
+      var nextQ = (yr === "n/a") ? "" : yr;
+      activeQuery = nextQ.toLowerCase();
+      qInput.value = nextQ;
+      extraLoaded = 0;
+      renderRows();
+    }, yearMeta, true, denomCount);
+
+    var matchCntStr = matchedTrs.length.toLocaleString();
+    var pills = ["syncSelectCount", "kindSelectCount", "flagSelectCount", "badgeSelectCount"];
+    for (var p = 0; p < pills.length; p++) {
+      var pe = document.getElementById(pills[p]);
+      if (pe) pe.textContent = matchCntStr;
+    }
+  }
+
+  function trMatchesFilter(tr) {
+    var sync = (tr.getAttribute("data-sync") || "").toUpperCase();
+    var kind = (tr.getAttribute("data-kind") || "").toLowerCase();
+    var badgesCsv = (tr.getAttribute("data-badges") || "").toLowerCase();
+    var hasGps = tr.getAttribute("data-gps") === "1";
+    var text = (tr.textContent || "").toLowerCase();
+    if (activeSync && sync !== activeSync) return false;
+    if (activeKind && kind !== activeKind) return false;
+    if (activeFlag === "missmatch" && badgesCsv.indexOf("mismatch") === -1 && badgesCsv.indexOf("missmatch") === -1 && text.indexOf("mismatch") === -1 && text.indexOf("missmatch") === -1) return false;
+    if (activeFlag === "gps" && !hasGps && badgesCsv.indexOf("gps") === -1 && text.indexOf("gps") === -1) return false;
+    if (activeFlag === "audio" && kind !== "audio" && badgesCsv.indexOf("audio") === -1 && text.indexOf("audio") === -1) return false;
+    if (activeBadge && badgesCsv.indexOf(activeBadge.toLowerCase()) === -1 && text.indexOf(activeBadge.toLowerCase()) === -1) return false;
+    if (activeQuery && text.indexOf(activeQuery) === -1) return false;
+    return true;
+  }
+
+  function renderRows() {
+    if (!tbody) return;
+    var maxDisp = Math.min(MAX_SAFE_ROWS, rowLimit + extraLoaded);
+    var matched = [];
+    for (var i = 0; i < allTrs.length; i++) {
+      if (trMatchesFilter(allTrs[i])) matched.push(allTrs[i]);
+    }
+    currentMatchedTrs = matched;
+
+    var shown = 0;
+    for (var j = 0; j < allTrs.length; j++) allTrs[j].style.display = "none";
+    for (var k = 0; k < matched.length; k++) {
+      if (shown < maxDisp) {
+        matched[k].style.display = "";
+        shown++;
+      }
+    }
+    scriptLocked = false;
+    updateCards(shown, matched.length);
+    updateSummaryPane(matched);
+    updateScriptButtonState();
+  }
+
+  function sendFilteredToGoogleSheet() {
+    var btn = document.getElementById("dlGsheetBtn");
+    if (!GSHEET_CFG || !GSHEET_CFG.enabled || !GSHEET_CFG.webAppUrl) {
+      showStatusBanner(GSHEET_NOT_CONFIGURED_MSG || "GoogleSheet is not configured.", "error");
+      return;
+    }
+    var targetRows = currentMatchedTrs.length > 0 ? currentMatchedTrs : allTrs;
+    var payloadRows = [];
+    for (var i = 0; i < targetRows.length; i++) {
+      var tds = targetRows[i].querySelectorAll("td");
+      var cells = [];
+      for (var c = 0; c < tds.length; c++) cells.push((tds[c].textContent || "").trim());
+      payloadRows.push(cells);
+    }
+
+    var chunkSize = Math.max(1, parseInt(GSHEET_CFG.chunkSize, 10) || 1000);
+    var totalChunks = Math.max(1, Math.ceil(payloadRows.length / chunkSize));
+    var batchId = OUT_PREFIX + "_" + Date.now();
+
+    if (btn) btn.classList.add("is-disabled");
+    showStatusBanner(t("GSHEET_SENDING").replace(/\{COUNT\}/g, String(payloadRows.length)), "info");
+
+    function sendNext(idx) {
+      if (idx >= totalChunks) {
+        if (btn) btn.classList.remove("is-disabled");
+        showStatusBanner(t("GSHEET_SENT").replace(/\{COUNT\}/g, String(payloadRows.length)), "success");
+        return;
+      }
+      var start = idx * chunkSize;
+      var slice = payloadRows.slice(start, start + chunkSize);
+      postGsheetChunk({
+        batchId: batchId,
+        spreadsheetId: GSHEET_CFG.spreadsheetId || "",
+        chunkIndex: idx,
+        totalChunks: totalChunks,
+        headers: SUB_HDR_ROW.split("\t"),
+        rows: slice
+      }, function (err) {
+        if (err) {
+          if (btn) btn.classList.remove("is-disabled");
+          showStatusBanner(t("GSHEET_FAILED") + ": " + err.message, "error");
+          return;
+        }
+        sendNext(idx + 1);
+      });
+    }
+    sendNext(0);
+  }
+
+  var selectedRowIndex = -1;
+  var inspectorPinned = false;
+  var endpointTooltip = document.getElementById("endpointTooltip");
+
+  function hideEndpointTooltip() {
+    if (!endpointTooltip) return;
+    endpointTooltip.classList.remove("is-visible");
+  }
+
+  function showEndpointTooltip(anchorEl, headText, dtText, reasonText) {
+    if (!endpointTooltip || !anchorEl) return;
+    endpointTooltip.innerHTML =
+      "<div class='endpoint-tip-head'>" + escHtml(headText) + "</div>" +
+      "<div class='endpoint-tip-dt'>" + escHtml(dtText || "n/a") + "</div>" +
+      "<div class='endpoint-tip-reason'>" + escHtml(reasonText || "") + "</div>";
+    var rect = anchorEl.getBoundingClientRect();
+    var tipW = 300;
+    var tipH = 74;
+    var left = Math.min(window.innerWidth - tipW - 14, Math.max(12, rect.left + (rect.width / 2) - (tipW / 2)));
+    var top = rect.top - tipH - 8;
+    if (top < 10) top = Math.min(window.innerHeight - tipH - 12, rect.bottom + 8);
+    endpointTooltip.style.left = left + "px";
+    endpointTooltip.style.top = top + "px";
+    endpointTooltip.classList.add("is-visible");
+  }
+
+  function syncLaneConnectors(lanesHost) {
+    var host = lanesHost || document.getElementById("relTimelineLanes");
+    if (!host) return;
+    var hostRect = host.getBoundingClientRect();
+    if (hostRect.width <= 0) return;
+
+    var rows = host.querySelectorAll(".linked-lane-row");
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var oldLine = row.querySelector(".rel-connector-line");
+      if (oldLine) oldLine.parentNode.removeChild(oldLine);
+
+      var tracks = row.querySelectorAll(".linked-track");
+      if (tracks.length < 2) continue;
+
+      var leftMarker = tracks[0].querySelector(".rel-marker.is-strong:not(.is-na)");
+      var rightMarker = tracks[1].querySelector(".rel-marker.is-strong:not(.is-na)");
+      if (!leftMarker || !rightMarker) continue;
+
+      var rowRect = row.getBoundingClientRect();
+      var lRect = leftMarker.getBoundingClientRect();
+      var rRect = rightMarker.getBoundingClientRect();
+
+      var startX = (lRect.left + lRect.width / 2) - rowRect.left;
+      var endX = (rRect.left + rRect.width / 2) - rowRect.left;
+      var leftPx = Math.min(startX, endX);
+      var widthPx = Math.abs(endX - startX);
+      if (widthPx < 2) continue;
+
+      var lineEl = document.createElement("span");
+      lineEl.className = "rel-connector-line";
+      lineEl.style.left = Math.round(leftPx) + "px";
+      lineEl.style.width = Math.round(widthPx) + "px";
+      row.insertBefore(lineEl, row.firstChild);
+    }
+  }
+
+  function scheduleConnectorSync() {
+    if (connectorTimer) clearTimeout(connectorTimer);
+    connectorTimer = setTimeout(function () {
+      syncLaneConnectors();
+    }, 360);
+  }
+
+  function getRowCells(tr) {
+    var tds = tr ? tr.querySelectorAll("td") : null;
+    var out = [];
+    if (!tds) return out;
+    for (var i = 0; i < tds.length; i++) out.push((tds[i].textContent || "").trim());
+    return out;
+  }
+
+  function setInspectorTab(tabName) {
+    var isSummary = (tabName === "summary");
+    var tBtn = document.getElementById("tabTimeOrderBtn");
+    var sBtn = document.getElementById("tabSummaryBtn");
+    var tPane = document.getElementById("inspTabTimeline");
+    var sPane = document.getElementById("inspTabSummary");
+    if (tBtn) {
+      tBtn.classList.toggle("active", !isSummary);
+      tBtn.setAttribute("aria-selected", (!isSummary).toString());
+    }
+    if (sBtn) {
+      sBtn.classList.toggle("active", isSummary);
+      sBtn.setAttribute("aria-selected", isSummary.toString());
+    }
+    if (tPane) tPane.style.display = isSummary ? "none" : "";
+    if (sPane) sPane.style.display = isSummary ? "" : "none";
+    if (!isSummary) {
+      syncLaneConnectors();
+      scheduleConnectorSync();
+    }
+  }
+
+  function parseEpochMs(str) {
+    if (!str || /^(n\/a|na|none|null|unknown|-)$/i.test(str.trim())) return NaN;
+    var norm = str.trim().replace(/^(\d{4}):(\d{2}):(\d{2})/, "$1-$2-$3").replace(" ", "T");
+    var ms = Date.parse(norm);
+    return isNaN(ms) ? NaN : ms;
+  }
+
+  function computeTrustBadgeFromEntry(entry, meta) {
+    var syncStatus = String((entry && entry.sync) || "DRIFT").toUpperCase();
+    var mbRelease = pickFirstNonEmpty([
+      entry && entry.mbRelease,
+      getStrPath(meta, ["musicbrainz", "first_release_date"])
+    ]);
+    var tagShoot = pickFirstNonEmpty([
+      getStrPath(meta, ["tag", "shooting_dt"]),
+      getStrPath(meta, ["tag_shooting_dt"]),
+      entry && entry.tShoot
+    ]);
+    var tagCreate = pickFirstNonEmpty([
+      getStrPath(meta, ["tag", "create_dt"]),
+      getStrPath(meta, ["tag_create_dt"]),
+      entry && entry.tCreate
+    ]);
+
+    if (mbRelease || (syncStatus === "LOCKED" && (tagShoot || tagCreate))) {
+      return { tier: "high", label: "HIGH" };
+    }
+    if (syncStatus === "LOCKED" || tagShoot || tagCreate) {
+      return { tier: "mid", label: "MEDIUM" };
+    }
+    return { tier: "low", label: "LOW" };
+  }
+
+  function updateTrustBadgePill(entry, meta) {
+    var trustEl = document.getElementById("trustBadgePill");
+    if (!trustEl) return;
+    var info = computeTrustBadgeFromEntry(entry, meta);
+    trustEl.className = "trust-badge-pill is-" + info.tier;
+    trustEl.textContent = "↓ " + t("TRUST_PREFIX") + " · " + info.label;
+  }
+
+  function buildLinkedTimelineModel(entry, meta, cells) {
+    var syncStatus = String((entry && entry.sync) || "DRIFT").toUpperCase();
+    var candCreate = pickFirstNonEmpty([
+      getStrPath(meta, ["prime_candidate_created"]),
+      getStrPath(meta, ["fs_eval", "prime_candidate_create_dt"]),
+      entry && entry.pCreate,
+      cells && cells[2]
+    ]);
+    var candMod = pickFirstNonEmpty([
+      getStrPath(meta, ["prime_candidate_modified"]),
+      getStrPath(meta, ["fs_eval", "prime_candidate_modified_dt"]),
+      entry && entry.pMod,
+      cells && cells[3]
+    ]);
+    var mbRelease = pickFirstNonEmpty([
+      entry && entry.mbRelease,
+      getStrPath(meta, ["musicbrainz", "first_release_date"]),
+      cells && cells[4]
+    ]);
+    var tagShoot = pickFirstNonEmpty([
+      getStrPath(meta, ["tag", "shooting_dt"]),
+      getStrPath(meta, ["tag_shooting_dt"]),
+      entry && entry.tShoot,
+      cells && cells[5]
+    ]);
+    var tagCreate = pickFirstNonEmpty([
+      getStrPath(meta, ["tag", "create_dt"]),
+      getStrPath(meta, ["tag_create_dt"]),
+      entry && entry.tCreate,
+      cells && cells[6]
+    ]);
+    var tagMod = pickFirstNonEmpty([
+      getStrPath(meta, ["tag", "modify_dt"]),
+      getStrPath(meta, ["tag", "modified_dt"]),
+      getStrPath(meta, ["tag_modify_dt"])
+    ]);
+    var nameCreate = pickFirstNonEmpty([
+      getStrPath(meta, ["external", "create_dt"]),
+      getStrPath(meta, ["ext_create_dt"]),
+      entry && entry.eCreate,
+      cells && cells[7],
+      parseFilenameDateText(entry && entry.fileName)
+    ]);
+    var nameMod = pickFirstNonEmpty([
+      getStrPath(meta, ["external", "modified_dt"]),
+      getStrPath(meta, ["ext_modify_dt"]),
+      entry && entry.eMod,
+      cells && cells[8]
+    ]);
+    var fsCreate = pickFirstNonEmpty([
+      getStrPath(meta, ["fs", "create_dt"]),
+      getStrPath(meta, ["fs_created_dt"]),
+      entry && entry.fCreate,
+      cells && cells[9]
+    ]);
+    var fsMod = pickFirstNonEmpty([
+      getStrPath(meta, ["fs", "modified_dt"]),
+      getStrPath(meta, ["fs_modified_dt"]),
+      entry && entry.fMod,
+      cells && cells[10]
+    ]);
+
+    var hasFilenameDt = !!(nameCreate || nameMod);
+    var isPartialWithFilename = (syncStatus === "PARTIAL" && hasFilenameDt);
+
+    function shouldHighlightCreated(valStr, isNameLane) {
+      if (!valStr) return false;
+      if (isNameLane && isPartialWithFilename) return true;
+      if (candCreate && valStr === candCreate) return true;
+      if (syncStatus === "LOCKED" && valStr) return true;
+      return false;
+    }
+
+    function shouldHighlightModified(valStr, isNameLane) {
+      if (!valStr) return false;
+      if (isNameLane && isPartialWithFilename) return true;
+      if (candMod && valStr === candMod) return true;
+      if (syncStatus === "LOCKED" && valStr) return true;
+      return false;
+    }
+
+    var lanes = [
+      { label: t("LANE_CAND"), inDt: candCreate, inLabel: candCreate ? "CAND-C" : "n/a", inStrong: shouldHighlightCreated(candCreate, false), inReason: candCreate ? ("Resolved Created: " + candCreate) : "No candidate created timestamp", outDt: candMod, outLabel: candMod ? "CAND-M" : "n/a", outStrong: shouldHighlightModified(candMod, false), outReason: candMod ? ("Resolved Modified: " + candMod) : "No candidate modified timestamp" },
+      { label: "RELEASED", inDt: mbRelease, inLabel: mbRelease ? "MB-REL" : "n/a", inStrong: !!(mbRelease && candCreate && mbRelease === candCreate), inReason: mbRelease ? ("MusicBrainz Release: " + mbRelease) : "No MusicBrainz release date", outDt: mbRelease, outLabel: mbRelease ? "MB-REL" : "n/a", outStrong: !!(mbRelease && candMod && mbRelease === candMod), outReason: mbRelease ? ("MusicBrainz Release: " + mbRelease) : "No MusicBrainz release date" },
+      { label: t("LANE_TAG"), inDt: tagShoot || tagCreate, inLabel: tagShoot ? "SHOOT" : (tagCreate ? "TAG-C" : "n/a"), inStrong: shouldHighlightCreated(tagShoot || tagCreate, false), inReason: tagShoot ? ("Tag Shooting: " + tagShoot) : (tagCreate ? ("Tag Create: " + tagCreate) : "No tag date"), outDt: tagMod || tagCreate || tagShoot, outLabel: tagMod ? "TAG-M" : ((tagCreate || tagShoot) ? "TAG-REF" : "n/a"), outStrong: shouldHighlightModified(tagMod || tagCreate || tagShoot, false), outReason: tagMod ? ("Tag Modify: " + tagMod) : "Tag reference" },
+      { label: t("LANE_NAME"), inDt: nameCreate, inLabel: nameCreate ? "NAME-C" : "n/a", inStrong: shouldHighlightCreated(nameCreate, true), inReason: nameCreate ? ("Filename/External Date: " + nameCreate) : "No filename date", outDt: nameMod || nameCreate, outLabel: nameMod ? "NAME-M" : (nameCreate ? "NAME-DT" : "n/a"), outStrong: shouldHighlightModified(nameMod || nameCreate, true), outReason: nameMod ? ("Filename/External Modify: " + nameMod) : "No filename modify date" },
+      { label: t("LANE_FS"), inDt: fsCreate, inLabel: fsCreate ? "FS-C" : "n/a", inStrong: shouldHighlightCreated(fsCreate, false), inReason: fsCreate ? ("FS Created: " + fsCreate) : "No FS creation timestamp", outDt: fsMod, outLabel: fsMod ? "FS-M" : "n/a", outStrong: shouldHighlightModified(fsMod, false), outReason: fsMod ? ("FS Modified: " + fsMod) : "No FS modified timestamp" }
+    ];
+
+    var allMs = [];
+    for (var i = 0; i < lanes.length; i++) {
+      var m1 = parseEpochMs(lanes[i].inDt);
+      var m2 = parseEpochMs(lanes[i].outDt);
+      if (!isNaN(m1)) allMs.push(m1);
+      if (!isNaN(m2)) allMs.push(m2);
+    }
+    var minMs = allMs.length ? Math.min.apply(null, allMs) : NaN;
+    var maxMs = allMs.length ? Math.max.apply(null, allMs) : NaN;
+
+    function calcPosPct(dtStr, fallbackPct) {
+      var ms = parseEpochMs(dtStr);
+      if (isNaN(ms) || isNaN(minMs) || isNaN(maxMs) || maxMs === minMs) return fallbackPct;
+      return Math.round(14 + Math.max(0, Math.min(1, (ms - minMs) / (maxMs - minMs))) * 72);
+    }
+
+    for (var j = 0; j < lanes.length; j++) {
+      lanes[j].inPosPct = calcPosPct(lanes[j].inDt, 28);
+      lanes[j].outPosPct = calcPosPct(lanes[j].outDt, 72);
+    }
+
+    return {
+      lanes: lanes,
+      durationOuter: normalizeText(cells && cells[14]) || getStrPath(meta, ["dashboard", "duration"]) || getStrPath(meta, ["media", "duration"]) || "n/a"
+    };
+  }
+
+  function renderTimelineLanes(entry, meta, cells) {
+    var lanesEl = document.getElementById("relTimelineLanes");
+    if (!lanesEl) return;
+
+    var model = buildLinkedTimelineModel(entry, meta, cells);
+    var html = [];
+    for (var i = 0; i < model.lanes.length; i++) {
+      var l = model.lanes[i];
+      var leftMarker = l.inDt
+        ? "<span class='rel-marker " + (l.inStrong ? "is-strong" : "is-dim") + "' style='left:" + l.inPosPct + "%'" +
+          " data-tip-head='" + escHtml(l.label + " · " + t("KV_SYNC_STATUS") + " (IN)") + "'" +
+          " data-tip-dt='" + escHtml(l.inDt) + "'" +
+          " data-tip-reason='" + escHtml(l.inReason) + "'>" + escHtml(l.inLabel) + "</span>"
+        : "<span class='rel-marker is-na' style='left:28%'>n/a</span>";
+      var rightMarker = l.outDt
+        ? "<span class='rel-marker " + (l.outStrong ? "is-strong" : "is-dim") + "' style='left:" + l.outPosPct + "%'" +
+          " data-tip-head='" + escHtml(l.label + " · " + t("KV_SYNC_STATUS") + " (OUT)") + "'" +
+          " data-tip-dt='" + escHtml(l.outDt) + "'" +
+          " data-tip-reason='" + escHtml(l.outReason) + "'>" + escHtml(l.outLabel) + "</span>"
+        : "<span class='rel-marker is-na' style='left:72%'>n/a</span>";
+      html.push(
+        "<div class='linked-lane-row'>" +
+          "<span class='rel-lane-label' title='" + escHtml(l.label) + "'>" + escHtml(l.label) + "</span>" +
+          "<div class='linked-track'>" + leftMarker + "</div>" +
+          "<div class='linked-track'>" + rightMarker + "</div>" +
+        "</div>"
+      );
+    }
+    lanesEl.innerHTML = html.join("");
+
+    var markers = lanesEl.querySelectorAll(".rel-marker[data-tip-dt]");
+    for (var m = 0; m < markers.length; m++) {
+      markers[m].addEventListener("mouseenter", function () {
+        showEndpointTooltip(
+          this,
+          this.getAttribute("data-tip-head") || "",
+          this.getAttribute("data-tip-dt") || "",
+          this.getAttribute("data-tip-reason") || ""
+        );
+      });
+      markers[m].addEventListener("mouseleave", hideEndpointTooltip);
+    }
+
+    var durEl = document.getElementById("externalDurationVal");
+    if (durEl) durEl.textContent = model.durationOuter;
+
+    updateTrustBadgePill(entry, meta);
+    syncLaneConnectors(lanesEl);
+  }
+
+  function renderSummaryTab(tr, cells, meta) {
+    var chipsEl = document.getElementById("demoSummaryChips");
+    var gridEl = document.getElementById("detailGrid");
+    var sync = (tr.getAttribute("data-sync") || "DRIFT").toUpperCase();
+    var kind = (tr.getAttribute("data-kind") || "file").toLowerCase();
+
+    if (chipsEl) {
+      chipsEl.innerHTML =
+        "<span class='demo-meta-chip'>" + escHtml(t("KIND_PREFIX") + ": " + kind) + "</span>" +
+        "<span class='demo-meta-chip'>" + escHtml(t("SIZE_PREFIX") + ": " + (cells[13] || "n/a")) + "</span>" +
+        "<span class='demo-meta-chip'>" + escHtml(t("DURATION_PREFIX") + ": " + (cells[14] || "n/a")) + "</span>";
+    }
+
+    var camDev = getStrPath(meta, ["dashboard", "camera_model"]) || "n/a";
+    var encTool = getStrPath(meta, ["dashboard", "editing_software"]) || "n/a";
+    var shaVal = tr.getAttribute("data-sha256") || getStrPath(meta, ["sha256"]) || "n/a";
+    var xxhVal = getStrPath(meta, ["xxhash"]) || getStrPath(meta, ["dashboard", "xxhash"]) || "n/a";
+
+    var pairs = [
+      [t("KV_FILE_NAME"), cells[0] || ""],
+      [t("KV_FULL_PATH"), getRowPath(tr)],
+      [t("KV_SYNC_STATUS"), sync],
+      [t("KV_CAND_PAIR"), (cells[2] || "n/a") + " / " + (cells[3] || "n/a")],
+      [t("KV_MB_RELEASE"), cells[4] || "n/a"],
+      [t("KV_TAG_SHOOT"), cells[5] || "n/a"],
+      [t("KV_TAG_PAIR"), (cells[5] || "n/a") + " / " + (cells[6] || "n/a")],
+      [t("KV_NAME_PAIR"), (cells[7] || "n/a") + " / " + (cells[8] || "n/a")],
+      [t("KV_FS_PAIR"), (cells[9] || "n/a") + " / " + (cells[10] || "n/a")],
+      [t("KV_DEV_TOOL_PAIR"), camDev + " / " + encTool],
+      [t("KV_HASH_PAIR"), shaVal + " / " + xxhVal]
+    ];
+
+    if (gridEl) {
+      gridEl.innerHTML = pairs.map(function (p) {
+        return "<div class='detail-kv'><span class='dk'>" + escHtml(p[0]) + "</span><span class='dv'>" + escHtml(p[1]) + "</span></div>";
+      }).join("");
+    }
+  }
+
+  function openInspectorForIndex(idx, toggleIfSame) {
+    var pool = currentMatchedTrs.length ? currentMatchedTrs : allTrs;
+    if (!pool.length) return;
+    if (idx < 0) idx = pool.length - 1;
+    if (idx >= pool.length) idx = 0;
+
+    var drawer = document.getElementById("sideInspector");
+    var backdrop = document.getElementById("sideInspectorBackdrop");
+    if (toggleIfSame && selectedRowIndex === idx && drawer && drawer.classList.contains("is-open")) {
+      closeInspector();
+      return;
+    }
+
+    selectedRowIndex = idx;
+    var tr = pool[idx];
+    var cells = getRowCells(tr);
+    var sync = (tr.getAttribute("data-sync") || "DRIFT").toUpperCase();
+    var filePath = getRowPath(tr);
+    var meta = getRowMeta(tr, cells);
+    var entry = {
+      fileName: cells[0] || "",
+      fullPath: filePath,
+      sync: sync,
+      pCreate: cells[2] || "",
+      pMod: cells[3] || "",
+      mbRelease: cells[4] || "",
+      tShoot: cells[5] || "",
+      tCreate: cells[6] || "",
+      eCreate: cells[7] || "",
+      eMod: cells[8] || "",
+      fCreate: cells[9] || "",
+      fMod: cells[10] || ""
+    };
+
+    for (var i = 0; i < allTrs.length; i++) allTrs[i].classList.remove("is-selected");
+    tr.classList.add("is-selected");
+
+    var ageMetaText = formatHelperAgeMeta(meta);
+    var ageLabelText = meta ? normalizeText(meta.age_label) : "";
+    var ageSourceText = meta ? normalizeText(meta.age_source) : "";
+    var ageTipText = ageLabelText
+      ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
+      : ageMetaText;
+    var chipsEl = document.getElementById("demoSummaryChips");
+    if (chipsEl) {
+      var kind = (tr.getAttribute("data-kind") || "file").toLowerCase();
+      var ageChipHtml = (ageMetaText || ageLabelText)
+        ? "<span class='badge badge-age' title='" + escHtml(ageTipText) + "'>" + escHtml(ageMetaText || ageLabelText) + "</span>"
+        : "";
+      chipsEl.innerHTML =
+        "<span class='demo-meta-chip'>" + escHtml(t("KIND_PREFIX") + ": " + kind) + "</span>" +
+        "<span class='demo-meta-chip'>" + escHtml(t("SIZE_PREFIX") + ": " + (cells[13] || "n/a")) + "</span>" +
+        "<span class='demo-meta-chip'>" + escHtml(t("DURATION_PREFIX") + ": " + (cells[14] || "n/a")) + "</span>" +
+        ageChipHtml;
+    }
+
+    var pill = document.getElementById("demoStatusPill");
+    if (pill) {
+      pill.textContent = sync;
+      pill.className = "demo-status-pill " + (sync === "LOCKED" ? "is-locked" : (sync === "PARTIAL" ? "is-partial" : "is-drift"));
+    }
+
+    var expBadge = document.getElementById("exportedSelectedBadge");
+    if (expBadge) {
+      expBadge.textContent = sync;
+      expBadge.className = "badge " + (sync === "LOCKED" ? "badge-sync-locked" : (sync === "PARTIAL" ? "badge-sync-partial" : "badge-sync-drift"));
+      expBadge.style.display = "";
+    }
+
+    var titleEl = document.getElementById("detailTitle");
+    if (titleEl) titleEl.textContent = cells[0] || t("KV_FILE_NAME");
+
+    var pathEl = document.getElementById("detailFullPath");
+    if (pathEl) pathEl.textContent = filePath;
+
+    var hintEl = document.getElementById("timeOrderSyncHint");
+    if (hintEl) {
+      hintEl.textContent = (sync === "LOCKED") ? t("SYNC_LOCKED_MSG") : (sync === "PARTIAL") ? t("SYNC_PARTIAL_MSG") : t("SYNC_DRIFT_MSG");
+    }
+
+    var pinTag = document.getElementById("detailPinTag");
+    if (pinTag) pinTag.style.display = inspectorPinned ? "" : "none";
+
+    renderLivePreview(filePath);
+    renderTimelineLanes(entry, meta, cells);
+    renderSummaryTab(tr, cells, meta);
+
+    if (drawer) drawer.classList.add("is-open");
+    if (backdrop) backdrop.classList.add("is-open");
+
+    syncLaneConnectors();
+    scheduleConnectorSync();
+  }
+
+  function closeInspector() {
+    hideEndpointTooltip();
+    if (connectorTimer) {
+      clearTimeout(connectorTimer);
+      connectorTimer = null;
+    }
+    var drawer = document.getElementById("sideInspector");
+    var backdrop = document.getElementById("sideInspectorBackdrop");
+    if (drawer) drawer.classList.remove("is-open");
+    if (backdrop) backdrop.classList.remove("is-open");
+    var expBadge = document.getElementById("exportedSelectedBadge");
+    if (expBadge) expBadge.style.display = "none";
+    for (var i = 0; i < allTrs.length; i++) allTrs[i].classList.remove("is-selected");
+    selectedRowIndex = -1;
+    inspectorPinned = false;
+    clearLivePreview(t("NO_FILE_SELECTED"));
+  }
+
+  function bindUi() {
+    var syncSel = document.getElementById("syncSelect");
+    var kindSel = document.getElementById("kindSelect");
+    var flagSel = document.getElementById("flagSelect");
+    var badgeSel = document.getElementById("badgeSelect");
+    var qInput = document.getElementById("querySearchInput");
+    var clearBtn = document.getElementById("clearFilterBtn");
+    var shownCard = document.getElementById("card-SHOWN");
+    var drawerBtn = document.getElementById("statusDrawerBtn");
+    var drawer = document.getElementById("statusDrawer");
+    var clearPreviewBtn = document.getElementById("liveClearFileBtn");
+
+    if (syncSel) syncSel.addEventListener("change", function () { activeSync = syncSel.value; extraLoaded = 0; renderRows(); });
+    if (kindSel) kindSel.addEventListener("change", function () { activeKind = kindSel.value; extraLoaded = 0; renderRows(); });
+    if (flagSel) flagSel.addEventListener("change", function () { activeFlag = flagSel.value; extraLoaded = 0; renderRows(); });
+    if (badgeSel) badgeSel.addEventListener("change", function () { activeBadge = badgeSel.value; extraLoaded = 0; renderRows(); });
+    if (qInput) qInput.addEventListener("input", function () { activeQuery = (qInput.value || "").trim().toLowerCase(); extraLoaded = 0; renderRows(); });
+
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        activeSync = ""; activeKind = ""; activeFlag = ""; activeBadge = ""; activeQuery = ""; extraLoaded = 0;
+        if (syncSel) syncSel.value = "";
+        if (kindSel) kindSel.value = "";
+        if (flagSel) flagSel.value = "";
+        if (badgeSel) badgeSel.value = "";
+        if (qInput) qInput.value = "";
+        renderRows();
+      });
+    }
+
+    if (clearPreviewBtn) {
+      clearPreviewBtn.addEventListener("click", function () {
+        clearLivePreview(t("PREVIEW_CLEARED"));
+      });
+    }
+
+    if (shownCard) {
+      shownCard.addEventListener("click", function () {
+        if (shownCard.classList.contains("is-limit-reached")) return;
+        extraLoaded += 500;
+        renderRows();
+      });
+    }
+
+    if (tbody) {
+      tbody.addEventListener("click", function (ev) {
+        var tr = ev.target && ev.target.closest ? ev.target.closest("tr") : null;
+        if (!tr || !tbody.contains(tr)) return;
+        var pool = currentMatchedTrs.length ? currentMatchedTrs : allTrs;
+        var idx = pool.indexOf(tr);
+        if (idx === -1) idx = allTrs.indexOf(tr);
+        if (idx === -1) return;
+        inspectorPinned = true;
+        openInspectorForIndex(idx, true);
+      });
+    }
+
+    var scriptBtn = document.getElementById("scriptBadgeBtn");
+    if (scriptBtn) {
+      scriptBtn.addEventListener("click", function () {
+        if (scriptBtn.classList.contains("disabled")) return;
+        var lines = [
+          "# CHRONO-PULSE APPLY SCRIPT",
+          "# Generated for " + currentMatchedTrs.length + " filtered rows.",
+          "# Guide: " + GUIDE_MD_URL,
+          ""
+        ];
+        for (var i = 0; i < currentMatchedTrs.length; i++) {
+          var fp = getRowPath(currentMatchedTrs[i]);
+          if (!fp) continue;
+          var esc = fp.replace(/'/g, "''");
+          var tds = currentMatchedTrs[i].querySelectorAll("td");
+          var pMod = tds[3] ? normalizeText(tds[3].textContent) : "";
+          var pCreate = tds[2] ? normalizeText(tds[2].textContent) : "";
+          if (pMod) lines.push("if (Test-Path -LiteralPath '" + esc + "') { (Get-Item -LiteralPath '" + esc + "').LastWriteTime = [datetime]'" + pMod + "' }");
+          if (pCreate) lines.push("if (Test-Path -LiteralPath '" + esc + "') { (Get-Item -LiteralPath '" + esc + "').CreationTime = [datetime]'" + pCreate + "' }");
+        }
+        downloadText(OUT_PREFIX + "_APPLY.ps1", lines.join("\r\n"), "text/plain;charset=utf-8");
+        scriptLocked = true;
+        updateScriptButtonState();
+        showStatusBanner(t("APPLY_GENERATED").replace(/\{COUNT\}/g, String(currentMatchedTrs.length)), "success");
+      });
+    }
+
+    var backdrop = document.getElementById("sideInspectorBackdrop");
+    if (backdrop) backdrop.addEventListener("click", closeInspector);
+
+    var tabTimeBtn = document.getElementById("tabTimeOrderBtn");
+    var tabSumBtn = document.getElementById("tabSummaryBtn");
+    if (tabTimeBtn) tabTimeBtn.addEventListener("click", function () { setInspectorTab("timeline"); });
+    if (tabSumBtn) tabSumBtn.addEventListener("click", function () { setInspectorTab("summary"); });
+
+    var prevBtn = document.getElementById("detailPrevBtn");
+    var nextBtn = document.getElementById("detailNextBtn");
+    var closeBtn = document.getElementById("detailCloseBtn");
+    if (prevBtn) prevBtn.addEventListener("click", function () { openInspectorForIndex(selectedRowIndex - 1, false); });
+    if (nextBtn) nextBtn.addEventListener("click", function () { openInspectorForIndex(selectedRowIndex + 1, false); });
+    if (closeBtn) closeBtn.addEventListener("click", closeInspector);
+
+    document.addEventListener("keydown", function (ev) {
+      var drawerEl = document.getElementById("sideInspector");
+      if (ev.key === "Escape" && drawerEl && drawerEl.classList.contains("is-open")) {
+        closeInspector();
+      }
+    });
+
+    window.addEventListener("resize", function () {
+      syncLaneConnectors();
+      scheduleConnectorSync();
+    });
+
+    var limitBtns = document.querySelectorAll("[data-row-limit]");
+    for (var i = 0; i < limitBtns.length; i++) {
+      limitBtns[i].addEventListener("click", function () {
+        rowLimit = parseInt(this.getAttribute("data-row-limit"), 10) || 100;
+        extraLoaded = 0;
+        for (var j = 0; j < limitBtns.length; j++) limitBtns[j].classList.remove("active");
+        this.classList.add("active");
+        renderRows();
+      });
+    }
+
+    var modeBtns = document.querySelectorAll("#viewModeSwitch [data-view-mode]");
+    for (var m = 0; m < modeBtns.length; m++) {
+      modeBtns[m].addEventListener("click", function () {
+        var modeVal = this.getAttribute("data-view-mode");
+        document.documentElement.setAttribute("data-view-mode", modeVal);
+        for (var n = 0; n < modeBtns.length; n++) modeBtns[n].classList.toggle("active", modeBtns[n] === this);
+      });
+    }
+
+    var savedTheme = null;
+    try { savedTheme = localStorage.getItem(THEME_STORAGE_KEY); } catch (e) {}
+    var initTheme = savedTheme || document.documentElement.getAttribute("data-theme-pref") || "Auto";
+    applyThemePref(initTheme);
+
+    var themeBtns = document.querySelectorAll("#themeBtns [data-t]");
+    for (var tIdx = 0; tIdx < themeBtns.length; tIdx++) {
+      themeBtns[tIdx].addEventListener("click", function () {
+        applyThemePref(this.getAttribute("data-t"));
+      });
+    }
+    if (mediaDark) {
+      var onMediaChange = function () {
+        if (document.documentElement.getAttribute("data-theme-pref") === "Auto") {
+          applyThemePref("Auto");
+        }
+      };
+      if (mediaDark.addEventListener) mediaDark.addEventListener("change", onMediaChange);
+      else if (mediaDark.addListener) mediaDark.addListener(onMediaChange);
+    }
+
+    if (drawerBtn && drawer) {
+      drawerBtn.addEventListener("click", function () {
+        var open = drawer.classList.toggle("is-open");
+        drawerBtn.classList.toggle("is-open", open);
+        drawerBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
+
+    var chartSwBtn = document.getElementById("chartSwBtn");
+    if (chartSwBtn) {
+      syncChartModeUi();
+      chartSwBtn.addEventListener("click", function () {
+        var cur = document.documentElement.getAttribute("data-chart-mode") || "relics";
+        document.documentElement.setAttribute("data-chart-mode", cur === "relics" ? "chart" : "relics");
+        syncChartModeUi();
+      });
+    }
+
+    var breakdownSpans = document.querySelectorAll("#card-TOTAL .total-breakdown-list span");
+    for (var b = 0; b < breakdownSpans.length; b++) {
+      (function (idx, spanEl) {
+        spanEl.style.cursor = "pointer";
+        spanEl.addEventListener("click", function () {
+          var targetSync = (idx === 0) ? "LOCKED" : (idx === 1) ? "PARTIAL" : "DRIFT";
+          activeSync = (activeSync === targetSync) ? "" : targetSync;
+          if (syncSel) syncSel.value = activeSync;
+          extraLoaded = 0;
+          renderRows();
+        });
+      })(b, breakdownSpans[b]);
+    }
+
+    var dlHtml = document.getElementById("dlHtmlBtn");
+    if (dlHtml) dlHtml.addEventListener("click", function () {
+      document.documentElement.setAttribute("data-html-export", "1");
+      var htmlOut = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+      document.documentElement.removeAttribute("data-html-export");
+      downloadText(OUT_PREFIX + "_DASHBOARD.html", htmlOut, "text/html;charset=utf-8");
+    });
+
+    var dlTsv = document.getElementById("dlTsvBtn");
+    if (dlTsv) dlTsv.addEventListener("click", function () {
+      downloadText(OUT_PREFIX + "_FULL.tsv", FULL_TSV_TEXT, "text/tab-separated-values;charset=utf-8");
+    });
+
+    var dlJson = document.getElementById("dlJsonBtn");
+    if (dlJson) dlJson.addEventListener("click", function () {
+      downloadText(OUT_PREFIX + "_FULL.json", RAW_HELPER_JSON_TEXT, "application/json;charset=utf-8");
+    });
+
+    var dlGsheet = document.getElementById("dlGsheetBtn");
+    if (dlGsheet) dlGsheet.addEventListener("click", sendFilteredToGoogleSheet);
+
+    var toggleTotalBtn = document.getElementById("toggleTotalCardBtn");
+    if (toggleTotalBtn) {
+      var syncTotalToggleUi = function () {
+        var totalCard = document.getElementById("card-TOTAL");
+        var hidden = totalCard ? totalCard.classList.contains("is-hidden-temp") : true;
+        document.documentElement.setAttribute("data-hide-total", hidden ? "1" : "0");
+        toggleTotalBtn.textContent = hidden ? "TOTAL:OFF" : "TOTAL:ON";
+      };
+      syncTotalToggleUi();
+      toggleTotalBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var totalCard = document.getElementById("card-TOTAL");
+        if (!totalCard) return;
+        totalCard.classList.toggle("is-hidden-temp");
+        syncTotalToggleUi();
+      });
+    }
+  }
+
+  function injectRowAgeBadges() {
+    for (var i = 0; i < allTrs.length; i++) {
+      var tr = allTrs[i];
+      var badgeTd = tr.querySelector("td:nth-child(13)");
+      if (!badgeTd || badgeTd.querySelector(".badge-age")) continue;
+      var cells = getRowCells(tr);
+      var meta = getRowMeta(tr, cells);
+      if (!meta) continue;
+      var ageMetaText = formatHelperAgeMeta(meta);
+      var ageLabelText = normalizeText(meta.age_label);
+      if (!ageMetaText && !ageLabelText) continue;
+      var ageSourceText = normalizeText(meta.age_source);
+      var tip = ageLabelText
+        ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
+        : ageMetaText;
+      badgeTd.insertAdjacentHTML(
+        "beforeend",
+        " <span class='badge badge-age' title='" + escHtml(tip) + "'>" + escHtml(ageMetaText || ageLabelText) + "</span>"
+      );
+    }
+  }
+
+  injectRowAgeBadges();
+  populateBadgeSelect();
+  bindUi();
+  renderRows();
+  startBridgeHeartbeat();
+  if (HELPER_PS1_MAJOR_MISMATCH && HELPER_MISMATCH_MSG) {
+    showStatusBanner(HELPER_MISMATCH_MSG, "error");
+  }
+})();
+</script>
+</body>
+</html>
