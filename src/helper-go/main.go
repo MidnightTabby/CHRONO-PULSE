@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.02.80.0"
-	helperRelease          = "1.02.80.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.03.11.0"
+	helperRelease          = "1.03.11.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -401,6 +401,9 @@ type nativeMeta struct {
 	HasGPS          bool
 	AudioTags       AudioTagsInfo
 	JPEGSOFMarker   byte
+	MeasuredDB      string
+	PeakDB          string
+	AudioFlag       string
 }
 
 var (
@@ -970,6 +973,7 @@ func extractMusicBrainzReleaseTime(mb *MusicBrainzInfo) time.Time {
 	}
 	return parseMusicBrainzReleaseDate(mb.FirstReleaseDate)
 }
+
 func parseMusicBrainzReleaseDate(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.EqualFold(s, "n/a") {
@@ -1750,7 +1754,7 @@ func parseHEICBoxes(f *os.File, start int64, end int64, depth int, meta *nativeM
 
 type mp4ScanState struct {
 	trackKind      string
-	hasVideoSample bool // ← 追加
+	hasVideoSample bool
 	trackTimeScale uint64
 	trackDurSec    float64
 	trackSampleSum uint64
@@ -2257,46 +2261,30 @@ func parseMP4EncoderBox(f *os.File, start, end int64, meta *nativeMeta) {
 		return
 	}
 
-	extractPrintable := func(b []byte) string {
-		startOff := 0
-		for startOff < len(b) && (b[startOff] < 0x20 || b[startOff] > 0x7e) {
-			startOff++
-		}
-		if startOff >= len(b) {
-			return ""
-		}
-		endOff := startOff
-		for endOff < len(b) && b[endOff] >= 0x20 && b[endOff] <= 0x7e {
-			endOff++
-		}
-		val := strings.TrimSpace(string(b[startOff:endOff]))
-		low := strings.ToLower(val)
-		if len(val) < 2 || len(val) > 128 || low == "data" || low == "n/a" || low == "none" {
-			return ""
-		}
-		return val
-	}
-
-	for _, key := range []string{"\xa9too", "encoder"} {
-		idx := bytes.Index(buf, []byte(key))
-		if idx < 0 {
+	for i := 0; i+16 <= len(buf); {
+		sz := int(binary.BigEndian.Uint32(buf[i : i+4]))
+		if sz < 16 || i+sz > len(buf) {
+			i++
 			continue
 		}
-		chunk := buf[idx+len(key):]
-		if dIdx := bytes.Index(chunk, []byte("data")); dIdx >= 0 && dIdx < 32 {
-			// ilst の data ボックス: "data"(4) + type(4) + locale(4) の先から探索
-			off := dIdx + 12
-			if off < len(chunk) {
-				if val := extractPrintable(chunk[off:]); val != "" {
-					meta.EditingSoftware = val
-					return
+		if string(buf[i+4:i+8]) == "\xa9too" {
+			sub := buf[i+8 : i+sz]
+			for j := 0; j+16 <= len(sub); {
+				dsz := int(binary.BigEndian.Uint32(sub[j : j+4]))
+				if dsz < 16 || j+dsz > len(sub) {
+					break
 				}
+				if string(sub[j+4:j+8]) == "data" {
+					val := cleanEncoderValue(string(sub[j+16 : j+dsz]))
+					if val != "" {
+						meta.EditingSoftware = val
+						return
+					}
+				}
+				j += dsz
 			}
 		}
-		if val := extractPrintable(chunk); val != "" {
-			meta.EditingSoftware = val
-			return
-		}
+		i += sz
 	}
 }
 
@@ -3534,19 +3522,20 @@ func parseFracFPS(s string) float64 {
 }
 
 type ffprobeStream struct {
-	CodecType      string `json:"codec_type"`
-	CodecName      string `json:"codec_name"`
-	Profile        string `json:"profile"`
-	Level          int    `json:"level"`
-	Width          int    `json:"width"`
-	Height         int    `json:"height"`
-	RFrameRate     string `json:"r_frame_rate"`
-	AvgFrameRate   string `json:"avg_frame_rate"`
-	BitRate        string `json:"bit_rate"`
-	SampleRate     string `json:"sample_rate"`
-	ColorSpace     string `json:"color_space"`
-	ColorPrimaries string `json:"color_primaries"`
-	ColorTrc       string `json:"color_transfer"`
+	CodecType      string            `json:"codec_type"`
+	CodecName      string            `json:"codec_name"`
+	Profile        string            `json:"profile"`
+	Level          int               `json:"level"`
+	Width          int               `json:"width"`
+	Height         int               `json:"height"`
+	RFrameRate     string            `json:"r_frame_rate"`
+	AvgFrameRate   string            `json:"avg_frame_rate"`
+	BitRate        string            `json:"bit_rate"`
+	SampleRate     string            `json:"sample_rate"`
+	ColorSpace     string            `json:"color_space"`
+	ColorPrimaries string            `json:"color_primaries"`
+	ColorTrc       string            `json:"color_transfer"`
+	Tags           map[string]string `json:"tags"`
 }
 
 type ffprobeFormat struct {
@@ -3558,6 +3547,30 @@ type ffprobeFormat struct {
 type ffprobeOutput struct {
 	Streams []ffprobeStream `json:"streams"`
 	Format  ffprobeFormat   `json:"format"`
+}
+
+func applyReplayGainTags(tags map[string]string, meta *nativeMeta) {
+	if meta == nil || len(tags) == 0 {
+		return
+	}
+	for k, v := range tags {
+		val := strings.TrimSpace(v)
+		if val == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "replaygain_track_gain":
+			meta.HasReplayGain = true
+			if meta.ReplayGainTrack == "" {
+				meta.ReplayGainTrack = val
+			}
+		case "replaygain_album_gain":
+			meta.HasReplayGain = true
+			if meta.ReplayGainAlbum == "" {
+				meta.ReplayGainAlbum = val
+			}
+		}
+	}
 }
 
 func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bool {
@@ -3638,6 +3651,7 @@ func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bo
 				}
 			}
 		case "audio":
+			applyReplayGainTags(st.Tags, meta)
 			if st.CodecName != "" && meta.ACodec == "" {
 				meta.ACodec = st.CodecName
 			}
@@ -3649,6 +3663,7 @@ func runFFprobeEnrich(ctx context.Context, filePath string, meta *nativeMeta) bo
 			}
 		}
 	}
+	applyReplayGainTags(parsed.Format.Tags, meta)
 	return true
 }
 
@@ -3729,9 +3744,9 @@ func runFFmpegAudioCheck(ctx context.Context, filePath string) (string, string, 
 	if len(mMean) >= 2 {
 		meanStr = mMean[1] + " dB"
 		if v, err := strconv.ParseFloat(mMean[1], 64); err == nil {
-			if v <= -60.0 {
+			if v <= muteVolThresholdDB {
 				flagStr = "MUTE-VOL"
-			} else if v <= -28.0 {
+			} else if v <= lowVolThresholdDB {
 				flagStr = "LOW-VOL"
 			}
 		}
@@ -3811,7 +3826,6 @@ func processSingleFile(
 			if audioDur <= 0 {
 				audioDur = meta.DurationSec
 			}
-			applyFallbackBitrate(st.audioDataBytes, audioDur, true, &meta)
 			if meta.VBitrateKbps <= 0 && meta.DurationSec > 0 && info.Size() > 0 {
 				totalKbps := (float64(info.Size()) * 8.0) / meta.DurationSec / 1000.0
 				remKbps := totalKbps - meta.ABitrateKbps
@@ -3897,6 +3911,26 @@ func processSingleFile(
 		runFFprobeEnrich,
 		runFFmpegAudioCheck,
 	)
+
+	if meta.MeasuredDB == "" && measuredDB != "" && measuredDB != "n/a" {
+		meta.MeasuredDB = measuredDB
+	}
+	if meta.PeakDB == "" && peakDB != "" && peakDB != "n/a" {
+		meta.PeakDB = peakDB
+	}
+	if meta.AudioFlag == "" && audioFlag != "" && audioFlag != "n/a" {
+		meta.AudioFlag = audioFlag
+	}
+
+	effectiveAudioFlag := meta.AudioFlag
+	if effectiveAudioFlag == "" {
+		effectiveAudioFlag = audioFlag
+	}
+	effectiveMeasuredDB := meta.MeasuredDB
+	if effectiveMeasuredDB == "" {
+		effectiveMeasuredDB = measuredDB
+	}
+	badges = ensureAudioVolumeBadge(badges, effectiveAudioFlag, effectiveMeasuredDB)
 
 	tagCreateForEval := meta.CreateTime
 	if meta.YearOnlyCreate {
@@ -4100,9 +4134,9 @@ func processSingleFile(
 			HasReplayGain:   hasRgStr,
 			ReplayGainTrack: rgTrack,
 			ReplayGainAlbum: rgAlbum,
-			MeasuredDB:      measuredDB,
-			PeakDB:          peakDB,
-			AudioFlag:       audioFlag,
+			MeasuredDB:      meta.MeasuredDB,
+			PeakDB:          meta.PeakDB,
+			AudioFlag:       meta.AudioFlag,
 			Title:           meta.Title,
 			Artist:          meta.Artist,
 			Album:           meta.Album,
