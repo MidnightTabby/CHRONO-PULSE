@@ -1,30 +1,70 @@
 """
-Chrono-Pulse (C-PULSE) - Simple Python Launcher
-Version: 1.02.18.0
+Chrono-Pulse (C-PULSE) - Launcher for chrono-pulse.ps1 / chrono-pulse-helper.exe
+Version: 1.03.14.0
 License: MIT License
-
-Lightweight Tkinter launcher inspired by the simple workflow:
-- Accepts an optional target folder via CLI argument or folder picker
-- Lets users choose between Dashboard and Sync modes
-- Launches the PowerShell orchestrator (chrono-pulse_*.ps1) directly without a local HTTP server
 """
 
 from __future__ import annotations
 
+import ctypes
+import json
+import locale
 import os
-import re
+import shutil
 import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-APP_VERSION = "1.02.63.0"
-PREFERRED_PS1_NAME = "chrono-pulse.ps1"
+APP_VERSION = "1.03.14.0"
+HELPER_EXE_NAME = "chrono-pulse-helper.exe"
+PS1_SCRIPT_NAME = "chrono-pulse.ps1"
+PROFILE_JSON_NAME = "cpulse_profile.json"
 DEFAULT_ICON_NAME = "cpulse.ico"
+DUP_ICON_NAME = "cpulseDUP.ico"
+
+THEME_PALETTES = {
+    "Auto": {
+        "bg": "#0f172a",
+        "panel": "#1e293b",
+        "border": "#334155",
+        "fg": "#e2e8f0",
+        "muted": "#94a3b8",
+        "accent": "#38bdf8",
+        "danger": "#f87171",
+        "input_bg": "#0b1220",
+    },
+    "Dark": {
+        "bg": "#0b0f17",
+        "panel": "#161d2b",
+        "border": "#2a354b",
+        "fg": "#f1f5f9",
+        "muted": "#94a3b8",
+        "accent": "#60a5fa",
+        "danger": "#f87171",
+        "input_bg": "#090d14",
+    },
+    "Light": {
+        "bg": "#f8fafc",
+        "panel": "#ffffff",
+        "border": "#cbd5e1",
+        "fg": "#0f172a",
+        "muted": "#475569",
+        "accent": "#2563eb",
+        "danger": "#dc2626",
+        "input_bg": "#ffffff",
+    },
+}
+
+
+def get_app_dir() -> str:
+    """Return directory containing the frozen exe or script."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
 
 
 def resolve_initial_folder() -> str:
-    """Use the CLI argument if it points to an existing directory; otherwise use cwd."""
     if len(sys.argv) > 1 and sys.argv[1].strip():
         candidate = os.path.abspath(sys.argv[1].strip())
         if os.path.isdir(candidate):
@@ -32,67 +72,12 @@ def resolve_initial_folder() -> str:
     return os.path.abspath(os.getcwd())
 
 
-def _version_tuple(filename: str) -> tuple[int, ...]:
-    """Extract numeric version segments from filenames like chrono-pulse_1.02.14.0.ps1."""
-    match = re.search(r"(\d+(?:[._-]\d+)+)", filename)
-    if not match:
-        return (0,)
-    parts = re.split(r"[._-]", match.group(1))
-    nums: list[int] = []
-    for p in parts:
-        try:
-            nums.append(int(p))
-        except ValueError:
-            pass
-    return tuple(nums) if nums else (0,)
-
-
-def find_ps1_script(base_dir: str) -> str | None:
-    """Locate chrono-pulse.ps1 or the latest matching chrono-pulse_*.ps1."""
-    search_dirs = [
-        base_dir,
-        os.path.join(base_dir, "src"),
-        os.path.join(base_dir, "src", "orchestrator-ps"),
-        os.path.dirname(base_dir),
-        os.path.join(os.path.dirname(base_dir), "src"),
-        os.path.join(os.path.dirname(base_dir), "src", "orchestrator-ps"),
-    ]
-
-    seen: set[str] = set()
-    unique_dirs: list[str] = []
-    for d in search_dirs:
-        norm = os.path.abspath(d)
-        if norm not in seen and os.path.isdir(norm):
-            seen.add(norm)
-            unique_dirs.append(norm)
-
-    for d in unique_dirs:
-        preferred = os.path.join(d, PREFERRED_PS1_NAME)
-        if os.path.isfile(preferred):
-            return preferred
-
-    candidates: list[str] = []
-    for d in unique_dirs:
-        for name in os.listdir(d):
-            if name.startswith("chrono-pulse_") and name.endswith(".ps1"):
-                candidates.append(os.path.join(d, name))
-
-    if not candidates:
-        return None
-
-    candidates.sort(key=lambda p: (_version_tuple(os.path.basename(p)), os.path.basename(p)), reverse=True)
-    return candidates[0]
-
-
 def resolve_powershell_exe() -> str | None:
     """Prefer PowerShell 7 (pwsh) when available, falling back to Windows PowerShell 5.1."""
     for exe in ("pwsh.exe", "pwsh"):
-        for path_dir in os.environ.get("PATH", "").split(os.pathsep):
-            if not path_dir:
-                continue
-            full = os.path.join(path_dir, exe)
-            if os.path.isfile(full):
-                return full
+        found = shutil.which(exe)
+        if found:
+            return found
 
     windir = os.environ.get("WINDIR", r"C:\Windows")
     win_ps = os.path.join(windir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -102,23 +87,73 @@ def resolve_powershell_exe() -> str | None:
     return None
 
 
-def _apply_window_icon(root: tk.Tk, filename: str = DEFAULT_ICON_NAME) -> None:
-    """Apply .ico to the Tkinter window title bar / taskbar if found."""
+def _format_ps_arg(arg: str) -> str:
+    if not arg or any(ch.isspace() for ch in arg) or '"' in arg:
+        return f'"{arg}"'
+    return arg
+
+
+def detect_windows_region_hint() -> str:
+    """Detect 2-letter region hint from Windows environment; fallback to 'jp'."""
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            get_geo = getattr(kernel32, "GetUserDefaultGeoName", None)
+            if get_geo is not None:
+                buf = ctypes.create_unicode_buffer(16)
+                written = get_geo(buf, 16)
+                if written > 0:
+                    code = buf.value.strip().lower()
+                    if len(code) == 2 and code.isalpha():
+                        return code
+        except Exception:
+            pass
+
+    try:
+        loc = locale.getdefaultlocale()[0] or ""
+        if "_" in loc:
+            region = loc.split("_", 1)[1].strip().lower()
+            if len(region) == 2 and region.isalpha():
+                return region
+    except Exception:
+        pass
+
+    return "jp"
+
+
+def find_tool_in_app_or_path(app_dir: str, base_name: str) -> str | None:
+    candidates = [base_name] if base_name.lower().endswith(".exe") else [f"{base_name}.exe", base_name]
+    for name in candidates:
+        local_path = os.path.join(app_dir, name)
+        if os.path.isfile(local_path):
+            return local_path
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def ensure_dup_icon(app_dir: str) -> None:
+    """Ensure cpulseDUP.ico exists as an identical copy of cpulse.ico when present."""
+    src = os.path.join(app_dir, DEFAULT_ICON_NAME)
+    dst = os.path.join(app_dir, DUP_ICON_NAME)
+    if os.path.isfile(src):
+        try:
+            shutil.copyfile(src, dst)
+        except OSError:
+            pass
+
+
+def _apply_window_icon(root: tk.Tk, app_dir: str) -> None:
     search_dirs: list[str] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         search_dirs.append(str(meipass))
-    if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-        search_dirs.append(exe_dir)
-        search_dirs.append(os.path.join(exe_dir, "assets"))
-        search_dirs.append(os.path.join(os.path.dirname(exe_dir), "assets"))
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    search_dirs.append(script_dir)
-    search_dirs.append(os.path.join(script_dir, "assets"))
-    search_dirs.append(os.path.join(os.path.dirname(script_dir), "assets"))
-    search_dirs.append(os.path.abspath(os.getcwd()))
-    search_dirs.append(os.path.join(os.path.abspath(os.getcwd()), "assets"))
+    search_dirs.extend([
+        app_dir,
+        os.path.join(app_dir, "assets"),
+        os.path.abspath(os.getcwd()),
+    ])
 
     seen: set[str] = set()
     for base in search_dirs:
@@ -126,87 +161,317 @@ def _apply_window_icon(root: tk.Tk, filename: str = DEFAULT_ICON_NAME) -> None:
         if norm in seen:
             continue
         seen.add(norm)
-        ico_path = os.path.join(norm, filename)
-        if os.path.isfile(ico_path):
-            try:
-                root.iconbitmap(ico_path)
-                return
-            except tk.TclError:
-                pass
+        for fname in (DUP_ICON_NAME, DEFAULT_ICON_NAME):
+            ico_path = os.path.join(norm, fname)
+            if os.path.isfile(ico_path):
+                try:
+                    root.iconbitmap(ico_path)
+                    return
+                except tk.TclError:
+                    pass
 
 
-class PulseSimpleLauncher:
+class PulseLauncher:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title(f"C-PULSE Simple Launcher (v{APP_VERSION})")
+        self.app_dir = get_app_dir()
+        ensure_dup_icon(self.app_dir)
+
+        self.root.title(f"C-PULSE Launcher (v{APP_VERSION})")
         self.root.resizable(False, False)
-        _apply_window_icon(self.root, DEFAULT_ICON_NAME)
+        _apply_window_icon(self.root, self.app_dir)
+
+        self.helper_path = os.path.join(self.app_dir, HELPER_EXE_NAME)
+        self.helper_exists = os.path.isfile(self.helper_path)
+
+        self.ffprobe_path = find_tool_in_app_or_path(self.app_dir, "ffprobe")
+        self.ffmpeg_path = find_tool_in_app_or_path(self.app_dir, "ffmpeg")
+        self.has_ffprobe = self.ffprobe_path is not None
+        self.has_ffmpeg = self.ffmpeg_path is not None
+
+        self.profile_path = os.path.join(self.app_dir, PROFILE_JSON_NAME)
+        self.profile_data = self._load_or_create_profile()
+        initial_birth_year = str(self.profile_data.get("profile", {}).get("birth_year", 2010))
 
         self.folder_var = tk.StringVar(value=resolve_initial_folder())
         self.mode_var = tk.StringVar(value="Dashboard")
-        self.status_var = tk.StringVar(value="Ready — pick a folder and mode to start.")
+        self.status_var = tk.StringVar(
+            value="Ready — pick a folder and mode to start."
+            if self.helper_exists
+            else "Missing chrono-pulse-helper.exe."
+        )
 
+        # Experimental options
+        self.theme_var = tk.StringVar(value="Auto")
+        self.birth_year_var = tk.StringVar(value=initial_birth_year)
+        self.recursive_var = tk.BooleanVar(value=self.has_ffprobe)
+        self.self_contained_var = tk.BooleanVar(value=self.has_ffprobe)
+        self.check_volume_var = tk.BooleanVar(value=False)
+        self.musicbrainz_var = tk.BooleanVar(value=False)
+        self.sha256_var = tk.BooleanVar(value=False)
+        self.debug_var = tk.BooleanVar(value=False)
+        self.workers_var = tk.StringVar(value="4")
+
+        self.style = ttk.Style(self.root)
         self._build_ui()
+        self._apply_theme(self.theme_var.get())
+        self._apply_helper_availability()
+
+    def _load_or_create_profile(self) -> dict:
+        default_doc = {
+            "version": 1,
+            "profile": {
+                "birth_year": 2010,
+                "age_reckoning": False,
+                "region_hint": detect_windows_region_hint(),
+            },
+        }
+        if not os.path.isfile(self.profile_path):
+            self._write_profile_json(default_doc)
+            return default_doc
+
+        try:
+            with open(self.profile_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid JSON root")
+            profile = data.setdefault("profile", {})
+            if "birth_year" not in profile:
+                profile["birth_year"] = 2010
+            if "age_reckoning" not in profile:
+                profile["age_reckoning"] = False
+            if not profile.get("region_hint"):
+                profile["region_hint"] = detect_windows_region_hint()
+            data.setdefault("version", 1)
+            return data
+        except Exception:
+            self._write_profile_json(default_doc)
+            return default_doc
+
+    def _write_profile_json(self, data: dict) -> None:
+        with open(self.profile_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+
+    def _on_birth_year_changed(self, _event: object = None) -> None:
+        try:
+            year = int(self.birth_year_var.get())
+        except ValueError:
+            return
+        self.profile_data.setdefault("version", 1)
+        profile = self.profile_data.setdefault("profile", {})
+        profile["birth_year"] = year
+        if not profile.get("region_hint"):
+            profile["region_hint"] = detect_windows_region_hint()
+        profile.setdefault("age_reckoning", False)
+        try:
+            self._write_profile_json(self.profile_data)
+        except OSError as exc:
+            messagebox.showwarning("Profile Save Error", f"Failed to update {PROFILE_JSON_NAME}:\n{exc}")
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=16)
-        outer.pack(fill="both", expand=True)
+        self.outer = ttk.Frame(self.root, padding=16, style="App.TFrame")
+        self.outer.pack(fill="both", expand=True)
 
         ttk.Label(
-            outer,
+            self.outer,
             text="C-PULSE Quick Start",
             font=("Segoe UI", 13, "bold"),
+            style="Title.TLabel",
         ).pack(anchor="w")
 
         ttk.Label(
-            outer,
-            text="Simple launcher for freshmen: choose a target folder, then pick Dashboard or Sync.",
-            foreground="#4b5563",
-        ).pack(anchor="w", pady=(2, 12))
+            self.outer,
+            text="Simple launcher: choose a target folder, then pick Dashboard or Sync.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 6))
+
+        self.missing_helper_label = ttk.Label(
+            self.outer,
+            text="requires chrono-pulse-helper.exe in the same folder",
+            font=("Segoe UI", 10, "bold"),
+            style="Danger.TLabel",
+        )
+        if not self.helper_exists:
+            self.missing_helper_label.pack(anchor="w", pady=(0, 8))
 
         # 1. Target folder
-        folder_box = ttk.LabelFrame(outer, text="1. Target Folder", padding=10)
-        folder_box.pack(fill="x")
+        self.folder_box = ttk.LabelFrame(self.outer, text="1. Target Folder", padding=10, style="Card.TLabelframe")
+        self.folder_box.pack(fill="x")
 
-        entry = ttk.Entry(folder_box, textvariable=self.folder_var, width=48)
-        entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.folder_entry = ttk.Entry(self.folder_box, textvariable=self.folder_var, width=52)
+        self.folder_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
 
-        ttk.Button(folder_box, text="Browse...", command=self.browse_folder).pack(side="left")
+        self.browse_btn = ttk.Button(self.folder_box, text="Browse...", command=self.browse_folder)
+        self.browse_btn.pack(side="left")
 
-        # 2. Mode selection (Dashboard vs Sync)
-        mode_box = ttk.LabelFrame(outer, text="2. Choose Mode", padding=10)
-        mode_box.pack(fill="x", pady=(10, 0))
+        # 2. Mode selection
+        self.mode_box = ttk.LabelFrame(self.outer, text="2. Choose Mode", padding=10, style="Card.TLabelframe")
+        self.mode_box.pack(fill="x", pady=(10, 0))
 
-        ttk.Radiobutton(
-            mode_box,
+        self.mode_rb_dash = ttk.Radiobutton(
+            self.mode_box,
             text="Dashboard  — Check files, audit status, and open the visual report",
             variable=self.mode_var,
             value="Dashboard",
-        ).pack(anchor="w", pady=(0, 4))
+        )
+        self.mode_rb_dash.pack(anchor="w", pady=(0, 4))
 
-        ttk.Radiobutton(
-            mode_box,
+        self.mode_rb_sync = ttk.Radiobutton(
+            self.mode_box,
             text="Sync       — Run timestamp sync workflow and generate outputs",
             variable=self.mode_var,
             value="Sync",
-        ).pack(anchor="w")
+        )
+        self.mode_rb_sync.pack(anchor="w")
 
         # Action & status
-        action_row = ttk.Frame(outer)
-        action_row.pack(fill="x", pady=(14, 0))
+        action_row = ttk.Frame(self.outer, style="App.TFrame")
+        action_row.pack(fill="x", pady=(12, 0))
 
         ttk.Label(
             action_row,
             textvariable=self.status_var,
-            foreground="#374151",
+            style="Status.TLabel",
         ).pack(side="left", fill="x", expand=True)
 
-        ttk.Button(
+        self.action_btn = ttk.Button(
             action_row,
-            text="Run",
-            command=self.run_launcher,
+            text="Run" if self.helper_exists else "Quit",
+            command=self.run_launcher if self.helper_exists else self.root.destroy,
             width=12,
-        ).pack(side="right")
+        )
+        self.action_btn.pack(side="right")
+
+        # Experimental pane (click "experimental" label to copy chrono-pulse.ps1 command)
+        self.exp_box = ttk.LabelFrame(self.outer, padding=10, style="Card.TLabelframe")
+        self.exp_box.pack(fill="x", pady=(12, 0))
+
+        self.exp_label = ttk.Label(
+            self.exp_box,
+            text="experimental",
+            style="ExpLabel.TLabel",
+            cursor="hand2",
+        )
+        self.exp_label.bind("<Button-1>", self._copy_experimental_command)
+        self.exp_box.configure(labelwidget=self.exp_label)
+
+        grid = ttk.Frame(self.exp_box, style="Panel.TFrame")
+        grid.pack(fill="x")
+
+        # Row 0: Screen Theme / Year of birth
+        ttk.Label(grid, text="Screen Theme", style="Panel.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=3)
+        self.theme_cb = ttk.Combobox(
+            grid,
+            textvariable=self.theme_var,
+            values=["Light", "Dark", "Auto"],
+            state="readonly",
+            width=12,
+        )
+        self.theme_cb.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=3)
+        self.theme_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_theme(self.theme_var.get()))
+
+        ttk.Label(grid, text="Year of birth", style="Panel.TLabel").grid(row=0, column=2, sticky="w", padx=(0, 6), pady=3)
+        years = [str(y) for y in range(1928, 2028)]
+        self.birth_cb = ttk.Combobox(
+            grid,
+            textvariable=self.birth_year_var,
+            values=years,
+            state="readonly",
+            width=12,
+        )
+        self.birth_cb.grid(row=0, column=3, sticky="w", pady=3)
+        self.birth_cb.bind("<<ComboboxSelected>>", self._on_birth_year_changed)
+
+        # Row 1: Workers
+        ttk.Label(grid, text="Workers", style="Panel.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=3)
+        self.workers_cb = ttk.Combobox(
+            grid,
+            textvariable=self.workers_var,
+            values=["4", "6", "8", "10", "12"],
+            state="readonly",
+            width=12,
+        )
+        self.workers_cb.grid(row=1, column=1, sticky="w", padx=(0, 16), pady=3)
+
+        # Checkboxes
+        checks = ttk.Frame(self.exp_box, style="Panel.TFrame")
+        checks.pack(fill="x", pady=(6, 0))
+
+        self.chk_recursive = ttk.Checkbutton(checks, text="Recursive", variable=self.recursive_var)
+        self.chk_recursive.grid(row=0, column=0, sticky="w", padx=(0, 16), pady=2)
+
+        self.chk_self_contained = ttk.Checkbutton(checks, text="Self Contained", variable=self.self_contained_var)
+        self.chk_self_contained.grid(row=0, column=1, sticky="w", padx=(0, 16), pady=2)
+
+        self.chk_volume = ttk.Checkbutton(checks, text="Check Volume", variable=self.check_volume_var)
+        self.chk_volume.grid(row=0, column=2, sticky="w", pady=2)
+
+        self.chk_musicbrainz = ttk.Checkbutton(checks, text="MusicBrainz", variable=self.musicbrainz_var)
+        self.chk_musicbrainz.grid(row=1, column=0, sticky="w", padx=(0, 16), pady=2)
+
+        self.chk_sha256 = ttk.Checkbutton(checks, text="SHA256", variable=self.sha256_var)
+        self.chk_sha256.grid(row=1, column=1, sticky="w", padx=(0, 16), pady=2)
+
+        self.chk_debug = ttk.Checkbutton(checks, text="Debug", variable=self.debug_var)
+        self.chk_debug.grid(row=1, column=2, sticky="w", pady=2)
+
+    def _apply_theme(self, theme_name: str) -> None:
+        pal = THEME_PALETTES.get(theme_name, THEME_PALETTES["Auto"])
+        self.style.theme_use("clam")
+
+        self.root.configure(bg=pal["bg"])
+        self.style.configure("App.TFrame", background=pal["bg"])
+        self.style.configure("Panel.TFrame", background=pal["panel"])
+        self.style.configure("Card.TLabelframe", background=pal["panel"], bordercolor=pal["border"])
+        self.style.configure(
+            "Card.TLabelframe.Label",
+            background=pal["panel"],
+            foreground=pal["accent"],
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.style.configure(
+            "ExpLabel.TLabel",
+            background=pal["panel"],
+            foreground=pal["accent"],
+            font=("Segoe UI", 9, "bold", "underline"),
+        )
+        self.style.configure("Title.TLabel", background=pal["bg"], foreground=pal["fg"])
+        self.style.configure("Muted.TLabel", background=pal["bg"], foreground=pal["muted"])
+        self.style.configure("Status.TLabel", background=pal["bg"], foreground=pal["muted"])
+        self.style.configure("Danger.TLabel", background=pal["bg"], foreground=pal["danger"])
+        self.style.configure("Panel.TLabel", background=pal["panel"], foreground=pal["fg"])
+        self.style.configure("TCheckbutton", background=pal["panel"], foreground=pal["fg"])
+        self.style.configure("TRadiobutton", background=pal["panel"], foreground=pal["fg"])
+        self.style.configure("TEntry", fieldbackground=pal["input_bg"], foreground=pal["fg"])
+        self.style.map("TCheckbutton", foreground=[("disabled", pal["muted"])])
+
+    def _set_widget_tree_state(self, container: tk.Misc, state: str) -> None:
+        for child in container.winfo_children():
+            if isinstance(child, (ttk.Frame, ttk.LabelFrame)):
+                self._set_widget_tree_state(child, state)
+            else:
+                try:
+                    child.configure(state=state)
+                except tk.TclError:
+                    pass
+
+    def _apply_helper_availability(self) -> None:
+        if not self.helper_exists:
+            for box in (self.folder_box, self.mode_box, self.exp_box):
+                self._set_widget_tree_state(box, "disabled")
+            self.exp_label.configure(state="disabled", cursor="")
+            return
+
+        if not self.has_ffprobe:
+            self.recursive_var.set(False)
+            self.self_contained_var.set(False)
+            self.chk_recursive.configure(state="disabled")
+            self.chk_self_contained.configure(state="disabled")
+
+        if not self.has_ffmpeg:
+            self.check_volume_var.set(False)
+            self.chk_volume.configure(state="disabled")
 
     def browse_folder(self) -> None:
         current = self.folder_var.get().strip()
@@ -216,33 +481,70 @@ class PulseSimpleLauncher:
             self.folder_var.set(os.path.abspath(selected))
             self.status_var.set("Folder updated. Choose Dashboard or Sync and click Run.")
 
+    def _build_ps1_args(self, target_folder: str, out_path: str = ".\\output") -> list[str]:
+        args: list[str] = [
+            "-Path",
+            target_folder,
+            "-OutPath",
+            out_path,
+        ]
+
+        if self.has_ffprobe and self.recursive_var.get():
+            args.append("-Recursive")
+        if self.has_ffprobe and self.self_contained_var.get():
+            args.append("-SelfContained")
+
+        args.extend(["-Mode", self.mode_var.get()])
+        args.extend(["-Theme", self.theme_var.get()])
+        args.extend(["-Workers", self.workers_var.get()])
+
+        if self.musicbrainz_var.get():
+            args.append("-MusicBrainz")
+        if self.sha256_var.get():
+            args.append("-Sha256")
+        if self.debug_var.get():
+            args.append("-ConsoleLog")
+        if self.has_ffmpeg and self.check_volume_var.get():
+            args.append("-audiocheck")
+
+        args.append("-open")
+        return args
+
+    def _build_ps1_command_string(self) -> str:
+        target_folder = self.folder_var.get().strip() or resolve_initial_folder()
+        formatted_args = [_format_ps_arg(a) for a in self._build_ps1_args(target_folder, ".\\output")]
+        return " ".join([f".\\{PS1_SCRIPT_NAME}", *formatted_args])
+
+    def _copy_experimental_command(self, _event: object = None) -> None:
+        if not self.helper_exists:
+            return
+        cmd_str = self._build_ps1_command_string()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(cmd_str)
+        self.root.update()
+        self.status_var.set("Copied chrono-pulse.ps1 command to clipboard.")
+
     def run_launcher(self) -> None:
-        target_folder = self.folder_var.get().strip()
-        if not target_folder or not os.path.isdir(target_folder):
-            messagebox.showwarning(
-                "Invalid Folder",
-                "Please select an existing target folder before running.",
-            )
+        if not os.path.isfile(self.helper_path):
+            messagebox.showerror("Helper Not Found", "requires chrono-pulse-helper.exe in the same folder")
             return
 
-        script_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-        ps1_path = find_ps1_script(script_dir)
-        if not ps1_path:
-            messagebox.showerror(
-                "PowerShell Script Not Found",
-                "Could not find chrono-pulse_*.ps1 in the script folder or repository.",
-            )
+        target_folder = self.folder_var.get().strip()
+        if not target_folder or not os.path.isdir(target_folder):
+            messagebox.showwarning("Invalid Folder", "Please select an existing target folder before running.")
+            return
+
+        ps1_path = os.path.join(self.app_dir, PS1_SCRIPT_NAME)
+        if not os.path.isfile(ps1_path):
+            messagebox.showerror("Script Not Found", f"{PS1_SCRIPT_NAME} not found in the same folder.")
             return
 
         ps_exe = resolve_powershell_exe()
         if not ps_exe:
-            messagebox.showerror(
-                "PowerShell Not Found",
-                "Could not locate powershell.exe or pwsh on this system.",
-            )
+            messagebox.showerror("PowerShell Not Found", "Could not locate powershell.exe or pwsh.")
             return
 
-        mode = self.mode_var.get()
+        ps_args = self._build_ps1_args(target_folder, ".\\output")
         cmd = [
             ps_exe,
             "-NoExit",
@@ -250,27 +552,20 @@ class PulseSimpleLauncher:
             "Bypass",
             "-File",
             ps1_path,
-            "-Path",
-            target_folder,
-            "-OutPath",
-            target_folder,
-            "-Mode",
-            mode,
-            "-Open",
-            "-MusicBrainz",
+            *ps_args,
         ]
 
         try:
-            subprocess.Popen(cmd, cwd=os.path.dirname(ps1_path))
-            self.status_var.set(f"Started {mode} mode for: {target_folder}")
-            self.root.after(400, self.root.destroy)
+            subprocess.Popen(cmd, cwd=self.app_dir)
+            self.status_var.set(f"Started {self.mode_var.get()} mode.")
+            self.root.after(300, self.root.destroy)
         except OSError as exc:
             messagebox.showerror("Launch Error", f"Failed to start PowerShell:\n{exc}")
 
 
 def main() -> None:
     root = tk.Tk()
-    PulseSimpleLauncher(root)
+    PulseLauncher(root)
     root.mainloop()
 
 

@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['chrono-pulse-en.py'],
+    ['chrono-pulse-en_1.03.14.0.py'],
     pathex=[],
     binaries=[],
-    datas=[('../../assets/cpulse.ico', 'assets'), ('../../assets/cpulseDUP.ico', 'assets')],
+    datas=[('cpulse.ico', '.'), ('cpulseDUP.ico', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -35,5 +35,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['../../assets/cpulse.ico'],
+    icon=['cpulse.ico'],
 )
