@@ -31,8 +31,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.03.03.0"
-$ScriptRelease = "1.03.03.0"
+$ScriptVersion = "1.03.12.0"
+$ScriptRelease = "1.03.12.0"
 
 function Get-MajorVersionNumber {
     param([string]$VersionText)
@@ -111,7 +111,7 @@ function Get-MpMaxSafeRows {
 
 $script:MaxSafeRows = Get-MpMaxSafeRows
 $globalSw = [System.Diagnostics.Stopwatch]::StartNew()
-$script:LastLogMs = 0L
+$script:LastLogMs = [double]0.0
 
 $ScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
     $PSScriptRoot
@@ -168,9 +168,9 @@ function Initialize-MpLanguage {
                         }
                     }
                 } elseif (((-not ($prop.Value -is [System.Management.Automation.PSCustomObject])) -and (-not ($prop.Value -is [System.Collections.IEnumerable]))) -or ($prop.Value -is [string])) {
-                                    $dict[$prop.Name] = [string]$prop.Value
+                    $dict[$prop.Name] = [string]$prop.Value
                 }
-                }
+            }
             if ($dict.Count -gt 0) {
                 $script:LangDict = $dict
                 $script:LangRegexMap = $regexMap
@@ -265,11 +265,25 @@ function Write-MpLog {
         [string]$Message,
         [string]$Level = "INFO"
     )
+    $levelUp = if ([string]::IsNullOrWhiteSpace($Level)) { "INFO" } else { $Level.Trim().ToUpperInvariant() }
     $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"
-    $line = "[$ts] [$Level] [$Stage] $Message"
+    $elapsedMs = [double]$globalSw.Elapsed.TotalMilliseconds
+    $deltaMs = $elapsedMs - [double]$script:LastLogMs
+    $script:LastLogMs = $elapsedMs
+
+    $line = "[{0}] [{1,-5}] [+{2,9:N1}ms | Δ{3,8:N1}ms] [{4}] {5}" -f $ts, $levelUp, $elapsedMs, $deltaMs, $Stage, $Message
     [void]$script:LogBuffer.Add($line)
-    if ($ConsoleLog.IsPresent -or ($TraceLog.IsPresent -and $Level -eq "DEBUG")) {
-        Write-Host $line
+
+    if ($ConsoleLog.IsPresent -or ($TraceLog.IsPresent -and $levelUp -eq "DEBUG")) {
+        $esc = [char]27
+        $reset = "$esc[0m"
+        $colorCode = switch ($levelUp) {
+            "ERROR" { "$esc[91m" } # 明るい赤
+            "WARN"  { "$esc[93m" } # 明るい黄
+            "DEBUG" { "$esc[96m" } # 明るいシアン
+            default { "$esc[92m" } # INFO: 明るい緑
+        }
+        Write-Host ($colorCode + $line + $reset)
     }
 }
 
@@ -405,6 +419,33 @@ function Assert-PreviewAllowed {
     return [bool]$previewEnabled
 }
 
+function Format-EstRemainText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Diagnostics.Stopwatch]$Stopwatch,
+        [Parameter(Mandatory = $true)]
+        [int64]$Done,
+        [Parameter(Mandatory = $true)]
+        [int64]$Total
+    )
+    if ($Done -le 0 -or $Total -le 0 -or $Done -ge $Total) {
+        return "est. remain 00:00"
+    }
+    $elapsedSec = $Stopwatch.Elapsed.TotalSeconds
+    if ($elapsedSec -le 0.05) {
+        return "est. remain --:--"
+    }
+    $rate = $Done / $elapsedSec
+    if ($rate -le 0) {
+        return "est. remain --:--"
+    }
+    $remainSec = [int][Math]::Ceiling(($Total - $Done) / $rate)
+    if ($remainSec -lt 0) { $remainSec = 0 }
+    $ts = [TimeSpan]::FromSeconds($remainSec)
+    $totalMin = [int][Math]::Floor($ts.TotalMinutes)
+    return ("est. remain {0:00}:{1:00}" -f $totalMin, $ts.Seconds)
+}
+
 function Invoke-HelperWithProgress {
     param(
         [Parameter(Mandatory = $true)]
@@ -440,15 +481,11 @@ function Invoke-HelperWithProgress {
     $proc = [System.Diagnostics.Process]::new()
     $proc.StartInfo = $psi
 
+
+
     $stderrLines = [System.Collections.Generic.List[string]]::new()
     $stdoutTask = $null
-    $isInteractiveConsole = $true
-    try {
-        $isInteractiveConsole = (-not [Console]::IsOutputRedirected)
-    } catch {
-        $isInteractiveConsole = $false
-    }
-    $barRendered = $false
+    $progressSw = [System.Diagnostics.Stopwatch]::StartNew()
 
     try {
         [void]$proc.Start()
@@ -465,16 +502,8 @@ function Invoke-HelperWithProgress {
                 } else {
                     100
                 }
-                Write-Progress -Activity $ActivityLabel -Status "$doneCnt / $totCnt files ($pct%)" -PercentComplete $pct
-                if ($isInteractiveConsole -and -not $ConsoleLog.IsPresent) {
-                    $barWidth = 28
-                    $filled = [int][Math]::Round(($pct / 100.0) * $barWidth)
-                    if ($filled -gt $barWidth) { $filled = $barWidth }
-                    $empty = $barWidth - $filled
-                    $barStr = ("#" * $filled) + ("-" * $empty)
-                    [Console]::Write("`r[$barStr] $pct% ($doneCnt/$totCnt)   ")
-                    $barRendered = $true
-                }
+                $estTxt = Format-EstRemainText -Stopwatch $progressSw -Done $doneCnt -Total $totCnt
+                Write-Progress -Activity $ActivityLabel -Status "$pct% ($doneCnt/$totCnt) | $estTxt" -PercentComplete $pct
             } else {
                 [void]$stderrLines.Add($errLine)
             }
@@ -484,9 +513,6 @@ function Invoke-HelperWithProgress {
         $stdoutText = if ($null -ne $stdoutTask) { $stdoutTask.GetAwaiter().GetResult() } else { "" }
         $exitCode = $proc.ExitCode
 
-        if ($barRendered) {
-            [Console]::WriteLine("")
-        }
         Write-Progress -Activity $ActivityLabel -Completed
 
         foreach ($sLine in $stderrLines) {
@@ -501,9 +527,7 @@ function Invoke-HelperWithProgress {
             StderrList = $stderrLines.ToArray()
         }
     } finally {
-        if ($barRendered) {
-            try { Write-Progress -Activity $ActivityLabel -Completed } catch {}
-        }
+        try { Write-Progress -Activity $ActivityLabel -Completed } catch {}
         if ($null -ne $proc) {
             try { $proc.Dispose() } catch {}
         }
@@ -779,9 +803,15 @@ function Format-GainAdjustCell([string]$GainVal) {
     return Html-Enc $GainVal.Trim()
 }
 
-function Format-YtReadyModeBadge([string]$Mode, [string]$Tier, [string]$Prof, [string]$Lvl, [string]$Codec) {
+function Format-YtReadyModeBadge([string]$Mode, [string]$Tier, [string]$Prof, [string]$Lvl, [string]$Codec, [string]$Kind = "", [string]$VideoCodec = "") {
+    $kindNorm = if ($null -ne $Kind) { $Kind.Trim().ToLowerInvariant() } else { "" }
+    $vCodecNorm = if ($null -ne $VideoCodec) { $VideoCodec.Trim().ToLowerInvariant() } else { "" }
+    $isCoverArtAudio = ($kindNorm -eq "audio") -and ($vCodecNorm -in @("mjpeg", "png", "gif", "bmp", "webp", "jpeg", "jpg"))
+
+    $profForBadge = if ($isCoverArtAudio) { "" } else { $Prof }
+
     $cleanParts = @(
-        @($Mode, $Tier, $Prof, $Lvl) |
+        @($Mode, $Tier, $profForBadge, $Lvl) |
             ForEach-Object { if ($null -ne $_) { ([string]$_).Trim() } else { "" } } |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (-not (Test-IsNaOrUnknown $_)) }
     )
@@ -825,6 +855,7 @@ function Get-EffectiveRecordHash([object]$Record) {
     return $h.Trim().ToLowerInvariant()
 }
 
+
 function Apply-DuplicateCounts {
     param([object[]]$Items)
     if ($null -eq $Items -or $Items.Count -eq 0) { return }
@@ -851,7 +882,144 @@ function Apply-DuplicateCounts {
 
 function Format-EncoderToolCell([string]$Val) {
     if ([string]::IsNullOrWhiteSpace($Val) -or (Test-IsNaOrUnknown $Val)) { return "<span class='na-val'>n/a</span>" }
-    return "<span class='cam-detail'>$(Html-Enc $Val.Trim())</span>"
+
+    $raw = $Val.Trim()
+    $knownBrands = @(
+        "Adobe Fireworks",
+        "Adobe ImageReady",
+        "Adobe Photoshop",
+        "Google",
+        "Lavf",
+        "Microsoft Office",
+        "Microsoft Windows Photo Gallery",
+        "Microsoft Windows Photo Viewer",
+        "OPTPiX webDesigner",
+        "Windows Photo Editor",
+        "Adobe Illustrator",
+        "Adobe Lightroom",
+        "Adobe Premiere",
+        "Adobe After Effects",
+        "Adobe Media Encoder",
+        "Adobe Acrobat",
+        "Adobe InDesign",
+        "Microsoft Paint",
+        "Microsoft Word",
+        "Microsoft Excel",
+        "Microsoft PowerPoint",
+        "Apple Photos",
+        "Apple QuickTime",
+        "Apple iTunes",
+        "Affinity Photo",
+        "Affinity Designer",
+        "GIMP",
+        "Paint.NET",
+        "Krita",
+        "Inkscape",
+        "CorelDRAW",
+        "DaVinci Resolve",
+        "CapCut",
+        "VN Video Editor",
+        "Shotcut",
+        "Kdenlive",
+        "Avidemux",
+        "HandBrake",
+        "OBS Studio",
+        "XMedia Recode",
+        "Shutter Encoder",
+        "Audacity",
+        "foobar2000",
+        "MusicBee",
+        "MP3tag",
+        "LAME",
+        "Lavc",
+        "FFmpeg",
+        "x264",
+        "x265",
+        "Canon",
+        "Nikon",
+        "Sony",
+        "Fujifilm",
+        "Panasonic",
+        "Olympus",
+        "OM System",
+        "GoPro",
+        "DJI"
+    )
+
+    $matchedLabel = ""
+    foreach ($brand in $knownBrands) {
+        $pattern = '(?i)(?:^|[^a-z0-9])' + [regex]::Escape($brand) + '(?:$|[^a-z0-9])'
+        if ($raw -match $pattern) {
+            $matchedLabel = $brand
+            break
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($matchedLabel)) {
+        $cleaned = $raw -replace '\s*\([^)]*\)\s*', ' '
+        $cleaned = $cleaned -replace '(?i)\b(?:v|ver\.?|version)?\s*\d+(?:\.\d+)+[a-z0-9._-]*\b', ' '
+        $cleaned = $cleaned -replace '(?i)(?:^|\s)-[a-z0-9_-]+(?:\s+[^\s-]+)?', ' '
+        $cleaned = ($cleaned -replace '\s+', ' ').Trim(' ', '/', '-', ';', ',')
+        $matchedLabel = if ([string]::IsNullOrWhiteSpace($cleaned)) { $raw } else { $cleaned }
+    }
+
+    return "<span class='badge badge-cam' title='$(Html-Enc $raw)'>$(Html-Enc $matchedLabel)</span>"
+}
+
+function Convert-DateToSortTicks([string]$DtStr) {
+    if ([string]::IsNullOrWhiteSpace($DtStr) -or (Test-IsNaOrUnknown $DtStr)) {
+        return [long]::MinValue
+    }
+    $norm = $DtStr.Trim() -replace '^(\d{4}):(\d{2}):(\d{2})', '$1-$2-$3'
+    $dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($norm, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$dto)) {
+        return $dto.UtcTicks
+    }
+    return [long]::MinValue
+}
+
+function Convert-TrackToSortNumber([string]$TrackStr) {
+    if ([string]::IsNullOrWhiteSpace($TrackStr) -or (Test-IsNaOrUnknown $TrackStr)) {
+        return [int]::MaxValue
+    }
+    if ($TrackStr.Trim() -match '^(\d+)') {
+        return [int]$Matches[1]
+    }
+    return [int]::MaxValue
+}
+
+function Convert-SizeLabelToSortBytes([string]$SizeLabel) {
+    if ([string]::IsNullOrWhiteSpace($SizeLabel) -or (Test-IsNaOrUnknown $SizeLabel)) {
+        return [double]-1.0
+    }
+    $s = $SizeLabel.Trim()
+    if ($s -match '^([0-9]+(?:\.[0-9]+)?)\s*(KB|MB|GB|TB|B)$') {
+        $num = [double]$Matches[1]
+        switch ($Matches[2].ToUpperInvariant()) {
+            "TB" { return $num * 1TB }
+            "GB" { return $num * 1GB }
+            "MB" { return $num * 1MB }
+            "KB" { return $num * 1KB }
+            default { return $num }
+        }
+    }
+    return [double]-1.0
+}
+
+function Sort-ChronoPulseItems {
+    param([object[]]$Items)
+    if ($null -eq $Items -or $Items.Count -le 1) { return @($Items) }
+
+    $sorted = @($Items | Sort-Object -Property @(
+        @{ Expression = { if (Test-IsNaOrUnknown $_.audio_artist) { "`u{FFFF}" } else { ([string]$_.audio_artist).Trim().ToLowerInvariant() } }; Ascending = $true },
+        @{ Expression = { if (Test-IsNaOrUnknown $_.audio_album)  { "`u{FFFF}" } else { ([string]$_.audio_album).Trim().ToLowerInvariant() } }; Ascending = $true },
+        @{ Expression = { Convert-TrackToSortNumber $_.audio_tracknumber }; Ascending = $true },
+        @{ Expression = { Convert-DateToSortTicks $_.prime_candidate_created }; Descending = $true },
+        @{ Expression = { Convert-DateToSortTicks $_.prime_candidate_modified }; Descending = $true },
+        @{ Expression = { ([string]$_.file_name).Trim().ToLowerInvariant() }; Ascending = $true },
+        @{ Expression = { Convert-SizeLabelToSortBytes $_.size_label }; Descending = $true }
+    ))
+    return $sorted
 }
 
 function Convert-RawStructBatch {
@@ -906,7 +1074,8 @@ function Convert-RawStructBatch {
         $dash = if ($r.PSObject.Properties["dashboard"] -and $null -ne $r.dashboard) { $r.dashboard } else { $null }
         $med  = if ($r.PSObject.Properties["media"] -and $null -ne $r.media) { $r.media } else { $null }
 
-        function Get-OptProp([object]$Obj, [string]$PropName) {
+        function Get-OptProp {
+            param([object]$Obj, [string]$PropName)
             if ($null -ne $Obj -and $Obj.PSObject.Properties[$PropName] -and $null -ne $Obj.$PropName) {
                 return [string]$Obj.$PropName
             }
@@ -1061,6 +1230,7 @@ function Convert-RawStructBatch {
     return $list.ToArray()
 }
 
+# --- 変更後 ---
 function Get-GoogleSheetConfig {
     param([string]$BaseDir)
     $cfgPath = Join-Path $BaseDir "cpulse-gsheet.json"
@@ -1069,6 +1239,9 @@ function Get-GoogleSheetConfig {
         WebAppUrl     = ""
         SpreadsheetId = ""
         ChunkSize     = 1000
+        FormatMode    = "compact"
+        StripHtml     = $true
+        MaxCellChars  = 45000
     }
     if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
         return $defaultCfg
@@ -1080,15 +1253,156 @@ function Get-GoogleSheetConfig {
         $url = [string]$obj.webAppUrl
         $enabled = if ($obj.PSObject.Properties["enabled"]) { [bool]$obj.enabled } else { (-not [string]::IsNullOrWhiteSpace($url)) }
         $chunk = if ($obj.PSObject.Properties["chunkSize"] -and [int]$obj.chunkSize -gt 0) { [int]$obj.chunkSize } else { 1000 }
+        $fmtMode = if ($obj.PSObject.Properties["formatMode"] -and -not [string]::IsNullOrWhiteSpace([string]$obj.formatMode)) {
+            ([string]$obj.formatMode).Trim().ToLowerInvariant()
+        } else {
+            "compact"
+        }
+        $stripHtml = if ($obj.PSObject.Properties["stripHtml"]) { [bool]$obj.stripHtml } else { $true }
+        $maxChars = if ($obj.PSObject.Properties["maxCellChars"] -and [int]$obj.maxCellChars -gt 0) { [int]$obj.maxCellChars } else { 45000 }
         return [PSCustomObject]@{
             Enabled       = ($enabled -and (-not [string]::IsNullOrWhiteSpace($url)))
             WebAppUrl     = $url.Trim()
             SpreadsheetId = [string]$obj.spreadsheetId
             ChunkSize     = $chunk
+            FormatMode    = $fmtMode
+            StripHtml     = $stripHtml
+            MaxCellChars  = $maxChars
         }
     } catch {
         return $defaultCfg
     }
+}
+
+# --- 変更後（新規追加） ---
+function ConvertTo-GoogleSheetRows {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$Items,
+        [string]$FormatMode = "compact",
+        [bool]$StripHtml = $true,
+        [int]$MaxCellChars = 45000
+    )
+
+    function Normalize-SheetCell([object]$Val) {
+        if ($null -eq $Val) { return "" }
+        $s = [string]$Val
+        if ($StripHtml) {
+            $s = [System.Net.WebUtility]::HtmlDecode(($s -replace '<[^>]+>', ' '))
+        }
+        $s = ($s -replace '[\r\n\t]+', ' ').Trim()
+        if ($MaxCellChars -gt 0 -and $s.Length -gt $MaxCellChars) {
+            $s = $s.Substring(0, $MaxCellChars - 1) + "…"
+        }
+        return $s
+    }
+
+    $headers = if ($FormatMode -eq "audit") {
+        @(
+            "sync_status", "file_name", "kind", "container",
+            "prime_created", "prime_modified", "tag_shooting", "fs_modified",
+            "sha256_short", "dup_count", "full_path"
+        )
+    } else {
+        @(
+            "sync_status", "file_name", "kind", "container", "size_label", "duration",
+            "prime_created", "prime_modified", "mb_release", "tag_shooting", "fs_modified",
+            "resolution", "v_codec", "a_codec", "camera_model", "edit_software",
+            "dup_count", "sha256_short", "full_path"
+        )
+    }
+
+    $rows = [System.Collections.Generic.List[object[]]]::new()
+    foreach ($it in @($Items)) {
+        if ($null -eq $it) { continue }
+        $sha = if ($it.PSObject.Properties["sha256"]) { [string]$it.sha256 } else { "" }
+        $shaShort = if ($sha.Length -ge 12) { $sha.Substring(0, 12) } else { $sha }
+        $dupCnt = if ($it.PSObject.Properties["dup_count"]) { [int]$it.dup_count } else { 1 }
+
+        if ($FormatMode -eq "audit") {
+            $rows.Add(@(
+                (Normalize-SheetCell $it.sync_status),
+                (Normalize-SheetCell $it.file_name),
+                (Normalize-SheetCell $it.kind),
+                (Normalize-SheetCell $it.container),
+                (Normalize-SheetCell $it.prime_candidate_created),
+                (Normalize-SheetCell $it.prime_candidate_modified),
+                (Normalize-SheetCell $it.tag_shooting_dt),
+                (Normalize-SheetCell $it.fs_modified_dt),
+                (Normalize-SheetCell $shaShort),
+                $dupCnt,
+                (Normalize-SheetCell $it.full_name)
+            ))
+        } else {
+            $rows.Add(@(
+                (Normalize-SheetCell $it.sync_status),
+                (Normalize-SheetCell $it.file_name),
+                (Normalize-SheetCell $it.kind),
+                (Normalize-SheetCell $it.container),
+                (Normalize-SheetCell $it.size_label),
+                (Normalize-SheetCell $it.duration),
+                (Normalize-SheetCell $it.prime_candidate_created),
+                (Normalize-SheetCell $it.prime_candidate_modified),
+                (Normalize-SheetCell $it.mb_first_release_date),
+                (Normalize-SheetCell $it.tag_shooting_dt),
+                (Normalize-SheetCell $it.fs_modified_dt),
+                (Normalize-SheetCell $it.resolution),
+                (Normalize-SheetCell $it.v_codec),
+                (Normalize-SheetCell $it.a_codec),
+                (Normalize-SheetCell $it.camera_model),
+                (Normalize-SheetCell $it.edit_software),
+                $dupCnt,
+                (Normalize-SheetCell $shaShort),
+                (Normalize-SheetCell $it.full_name)
+            ))
+        }
+    }
+
+    return [PSCustomObject]@{
+        Headers = $headers
+        Rows    = $rows.ToArray()
+    }
+}
+
+# --- 変更後（新規追加） ---
+function New-GoogleSheetChunkPayloads {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SpreadsheetId,
+        [Parameter(Mandatory = $true)]
+        [string]$RunId,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Headers,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$Rows,
+        [int]$ChunkSize = 1000
+    )
+
+    $safeChunk = [Math]::Max(1, $ChunkSize)
+    $rowList = @($Rows)
+    $totalRows = $rowList.Count
+    $totalChunks = [Math]::Max(1, [int][Math]::Ceiling($totalRows / [double]$safeChunk))
+    $payloads = [System.Collections.Generic.List[object]]::new($totalChunks)
+
+    for ($idx = 0; $idx -lt $totalChunks; $idx++) {
+        $start = $idx * $safeChunk
+        $end = [Math]::Min($start + $safeChunk - 1, $totalRows - 1)
+        $slice = if ($totalRows -gt 0) { @($rowList[$start..$end]) } else { @() }
+
+        $payloads.Add([PSCustomObject]@{
+            spreadsheetId = $SpreadsheetId
+            runId         = $RunId
+            chunkIndex    = $idx
+            totalChunks   = $totalChunks
+            includeHeader = ($idx -eq 0)
+            headers       = $Headers
+            rows          = $slice
+        })
+    }
+
+    return $payloads.ToArray()
 }
 
 function Start-LocalBridgeJob {
@@ -1114,6 +1428,7 @@ function Start-LocalBridgeJob {
                 ".gif"  { return "image/gif" }
                 ".webp" { return "image/webp" }
                 ".bmp"  { return "image/bmp" }
+                ".heic" { return "image/heic" }
                 ".mp3"  { return "audio/mpeg" }
                 ".m4a"  { return "audio/mp4" }
                 ".aac"  { return "audio/aac" }
@@ -1345,6 +1660,8 @@ function Wait-ForBridgeStopEnter {
 
 $prevConsoleOutEnc = $null
 $resolvedLogPath = ""
+$zipJob = $null
+$bridgeJob = $null
 
 try {
     $resolvedLogPath = if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
@@ -1455,19 +1772,24 @@ try {
     Test-HelperSchemaVersion -Items $rawRecords -ExpectedVersion $ExpectedSchemaVersion -HelperVerLabel $helperVerText
 
     $normalized = [System.Collections.Generic.List[object]]::new($rawRecords.Count)
+    $normSw = [System.Diagnostics.Stopwatch]::StartNew()
     for ($offset = 0; $offset -lt $rawRecords.Count; $offset += $BatchSize) {
         $end = [Math]::Min($offset + $BatchSize - 1, $rawRecords.Count - 1)
         $chunk = $rawRecords[$offset..$end]
         $converted = Convert-RawStructBatch -BatchRecords $chunk
         foreach ($c in @($converted)) { [void]$normalized.Add($c) }
-        $pct = [int][Math]::Min(100, [Math]::Round((($end + 1) / [Math]::Max(1, $rawRecords.Count)) * 100))
-        Write-Progress -Activity "CHRONO-PULSE $helperVerText (Batch=$BatchSize)" -Status "$($end + 1) / $($rawRecords.Count)" -PercentComplete $pct
+        $doneNorm = [int64]($end + 1)
+        $totNorm  = [int64][Math]::Max(1, $rawRecords.Count)
+        $pct = [int][Math]::Min(100, [Math]::Round(($doneNorm / [double]$totNorm) * 100))
+        $estTxt = Format-EstRemainText -Stopwatch $normSw -Done $doneNorm -Total $totNorm
+        Write-Progress -Activity "CHRONO-PULSE $helperVerText (Batch=$BatchSize)" -Status "$pct% ($doneNorm/$($rawRecords.Count)) | $estTxt" -PercentComplete $pct
     }
 
-    Write-Progress -Activity "CHRONO-PULSE $helperVerText" -Completed
+    Write-Progress -Activity "CHRONO-PULSE $helperVerText (Batch=$BatchSize)" -Completed
 
     $items = $normalized.ToArray()
     Apply-DuplicateCounts -Items $items
+    $items = Sort-ChronoPulseItems -Items $items
     $total = $items.Count
 
     foreach ($dbgIt in $items) {
@@ -1552,64 +1874,6 @@ try {
 
     $rawHelperJsonContent = if ([string]::IsNullOrWhiteSpace($joined)) { "[]" } else { $joined }
     [System.IO.File]::WriteAllText($jsonPath, $rawHelperJsonContent, $utf8NoBom)
-
-    $zipJob = $null
-    if ($ZipDelaySec -gt 0) {
-        $zipPath = Join-Path $OutPath "${prefix}_BUNDLE.zip"
-        $zipTargets = @($jsonPath, $tsvPath)
-        $delaySecSafe = [Math]::Max(0, $ZipDelaySec)
-
-        $zipJob = Start-Job -ArgumentList $zipPath, $zipTargets, $delaySecSafe -ScriptBlock {
-            param($TargetZip, $FilesToPack, $DelaySeconds)
-            if ($DelaySeconds -gt 0) {
-                Start-Sleep -Seconds $DelaySeconds
-            }
-
-            Add-Type -AssemblyName System.IO.Compression
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-            $validFiles = @(
-                $FilesToPack | Where-Object {
-                    -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf)
-                }
-            )
-            if ($validFiles.Count -eq 0) { return }
-
-            $tmpZip = "$TargetZip.tmp.$([guid]::NewGuid().ToString('N'))"
-            try {
-                $fs = [System.IO.FileStream]::new($tmpZip, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-                try {
-                    $zip = [System.IO.Compression.ZipArchive]::new($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
-                    try {
-                        foreach ($f in $validFiles) {
-                            $name = [System.IO.Path]::GetFileName($f)
-                            $ent = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
-                            $srcFs = [System.IO.FileStream]::new($f, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-                            try {
-                                $dstStream = $ent.Open()
-                                try {
-                                    $srcFs.CopyTo($dstStream)
-                                } finally {
-                                    $dstStream.Dispose()
-                                }
-                            } finally {
-                                $srcFs.Dispose()
-                            }
-                        }
-                    } finally {
-                        $zip.Dispose()
-                    }
-                } finally {
-                    $fs.Dispose()
-                }
-                Move-Item -LiteralPath $tmpZip -Destination $TargetZip -Force
-            } finally {
-                if (Test-Path -LiteralPath $tmpZip) {
-                    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
-                }
-            }
-        }
-    }
 
     $showAudioCheckCols = $AudioCheck.IsPresent
 
@@ -1709,8 +1973,9 @@ try {
     [void]$tsvOut.Add(($subColRow.ToArray() -join "`t"))
 
     foreach ($it in $items) {
-        $kindLower = if ([string]::IsNullOrWhiteSpace($it.kind)) { "file" } else { $it.kind.Trim().ToLowerInvariant() }
-        $isNonMediaBlank = ($kindLower -eq "image" -or $kindLower -eq "document" -or $kindLower -eq "file")
+        $kindLower       = if ([string]::IsNullOrWhiteSpace($it.kind)) { "file" } else { $it.kind.Trim().ToLowerInvariant() }
+        $isImageResOnly  = ($kindLower -eq "image")
+        $isNonMediaBlank = ($kindLower -eq "document" -or $kindLower -eq "file")
         $isAudioOnlyRes  = ($kindLower -eq "audio")
         $canShowDuration = ($kindLower -eq "video" -or $kindLower -eq "audio")
 
@@ -1732,7 +1997,7 @@ try {
         $typeFmtTxt = if (-not [string]::IsNullOrWhiteSpace($cRaw) -and $cRaw -notin @("n/a", "unknown", "-")) { "$k/$cRaw" } else { $k }
 
         $bParts = [System.Collections.Generic.List[string]]::new()
-        $hiddenBadgeCodesTsv = @("CP", "CHRONO-PULSE", "CPULSE")
+        $hiddenBadgeCodesTsv = @("CP", "CHRONO-PULSE", "C-PULSE")
         foreach ($b in @($it.badges)) {
             if ($null -eq $b) { continue }
             $bCode = ([string]$b.Code).Trim()
@@ -1762,9 +2027,18 @@ try {
 
         if ($isNonMediaBlank) {
             for ($i = 0; $i -lt 6; $i++) { [void]$rowVals.Add("") }
-            $aCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
-            for ($i = 0; $i -lt $aCols; $i++) { [void]$rowVals.Add("") }
+            $aBlankCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
+            for ($i = 0; $i -lt $aBlankCols; $i++) { [void]$rowVals.Add("") }
             for ($i = 0; $i -lt 4; $i++) { [void]$rowVals.Add("") }
+        } elseif ($isImageResOnly) {
+            [void]$rowVals.Add((Tsv-Clean $it.resolution))
+            for ($i = 0; $i -lt 5; $i++) { [void]$rowVals.Add("") }
+            $aBlankCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
+            for ($i = 0; $i -lt $aBlankCols; $i++) { [void]$rowVals.Add("") }
+            for ($i = 0; $i -lt 4; $i++) { [void]$rowVals.Add("") }
+
+
+
         } elseif ($isAudioOnlyRes) {
             [void]$rowVals.Add((Tsv-Clean $it.resolution))
             for ($i = 0; $i -lt 5; $i++) { [void]$rowVals.Add("") }
@@ -1788,6 +2062,63 @@ try {
     }
     $fullTsvContent = ($tsvOut.ToArray() -join "`r`n")
     [System.IO.File]::WriteAllText($tsvPath, $fullTsvContent, $utf8NoBom)
+
+    if ($ZipDelaySec -gt 0) {
+        $zipPath = Join-Path $OutPath "${prefix}_BUNDLE.zip"
+        $zipTargets = @($jsonPath, $tsvPath)
+        $delaySecSafe = [Math]::Max(0, $ZipDelaySec)
+
+        $zipJob = Start-Job -ArgumentList $zipPath, $zipTargets, $delaySecSafe -ScriptBlock {
+            param($TargetZip, $FilesToPack, $DelaySeconds)
+            if ($DelaySeconds -gt 0) {
+                Start-Sleep -Seconds $DelaySeconds
+            }
+
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+            $validFiles = @(
+                $FilesToPack | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf)
+                }
+            )
+            if ($validFiles.Count -eq 0) { return }
+
+            $tmpZip = "$TargetZip.tmp.$([guid]::NewGuid().ToString('N'))"
+            try {
+                $fs = [System.IO.FileStream]::new($tmpZip, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                try {
+                    $zip = [System.IO.Compression.ZipArchive]::new($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+                    try {
+                        foreach ($f in $validFiles) {
+                            $name = [System.IO.Path]::GetFileName($f)
+                            $ent = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
+                            $srcFs = [System.IO.FileStream]::new($f, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                            try {
+                                $dstStream = $ent.Open()
+                                try {
+                                    $srcFs.CopyTo($dstStream)
+                                } finally {
+                                    $dstStream.Dispose()
+                                }
+                            } finally {
+                                $srcFs.Dispose()
+                            }
+                        }
+                    } finally {
+                        $zip.Dispose()
+                    }
+                } finally {
+                    $fs.Dispose()
+                }
+                Move-Item -LiteralPath $tmpZip -Destination $TargetZip -Force
+            } finally {
+                if (Test-Path -LiteralPath $tmpZip) {
+                    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
 
     Write-MpLog -Stage "WRITE_TSV" -Message "Wrote TSV '$tsvPath' ($total rows)" -Level "DEBUG"
     $gsheetCfg = Get-GoogleSheetConfig -BaseDir $ScriptDir
@@ -2016,52 +2347,51 @@ try {
     $docTitleStamp      = Get-Date -Format "yyyy-MM-dd_HHmmss"
 
     $bridgePort = 0
-        $bridgeToken = ""
-        $bridgeJob = $null
-        $previewEnabled = (-not $NoPreview.IsPresent)
+    $bridgeToken = ""
+    $previewEnabled = (-not $NoPreview.IsPresent)
 
-        if ($previewEnabled) {
-            $listenerTmp = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-            $listenerTmp.Start()
-            $bridgePort = ([System.Net.IPEndPoint]$listenerTmp.LocalEndpoint).Port
-            $listenerTmp.Stop()
+    if ($previewEnabled) {
+        $listenerTmp = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $listenerTmp.Start()
+        $bridgePort = ([System.Net.IPEndPoint]$listenerTmp.LocalEndpoint).Port
+        $listenerTmp.Stop()
 
-            $bridgeToken = [guid]::NewGuid().ToString("N")
-            $bridgeJob = Start-LocalBridgeJob `
-                -AllowedRoot $resolvedTarget `
-                -Port $bridgePort `
-                -Token $bridgeToken `
-                -EnablePreview $true
-        }
+        $bridgeToken = [guid]::NewGuid().ToString("N")
+        $bridgeJob = Start-LocalBridgeJob `
+            -AllowedRoot $resolvedTarget `
+            -Port $bridgePort `
+            -Token $bridgeToken `
+            -EnablePreview $true
+    }
 
-        $previewStageHtml = if ($previewEnabled) {
-            @(
-                '      <div class="live-preview-status" id="livePreviewStatus">' + (Html-Enc (T "No file selected yet.")) + '</div>'
-                '      <div class="live-preview-stage" id="livePreviewStage"></div>'
-            ) -join "`r`n"
-        } else {
-            ""
-        }
+    $previewStageHtml = if ($previewEnabled) {
+        @(
+            '      <div class="live-preview-status" id="livePreviewStatus">' + (Html-Enc (T "No file selected yet.")) + '</div>'
+            '      <div class="live-preview-stage" id="livePreviewStage"></div>'
+        ) -join "`r`n"
+    } else {
+        ""
+    }
 
-        if ($previewEnabled) {
-            $previewTitle = Html-Enc (T "PREVIEW")
-            $previewClear = Html-Enc (T "Clear")
-            $previewBoxHtml = @(
-                '  <div class="live-preview-box" id="livePreviewBox">'
-                '    <div class="live-preview-head">'
-                '      <span class="live-preview-title" id="livePreviewTitle">' + $previewTitle + '</span>'
-                '      <div class="live-preview-actions">'
-                '        <button type="button" class="live-clear-btn" id="liveClearFileBtn" style="display:none;">' + $previewClear + '</button>'
-                '      </div>'
-                '    </div>'
-                '    ' + $previewStageHtml
-                '  </div>'
-            ) -join "`r`n"
-        } else {
-            $previewBoxHtml = ""
-        }
+    if ($previewEnabled) {
+        $previewTitle = Html-Enc (T "PREVIEW")
+        $previewClear = Html-Enc (T "Clear")
+        $previewBoxHtml = @(
+            '  <div class="live-preview-box" id="livePreviewBox">'
+            '    <div class="live-preview-head">'
+            '      <span class="live-preview-title" id="livePreviewTitle">' + $previewTitle + '</span>'
+            '      <div class="live-preview-actions">'
+            '        <button type="button" class="live-clear-btn" id="liveClearFileBtn" style="display:none;">' + $previewClear + '</button>'
+            '      </div>'
+            '    </div>'
+            '    ' + $previewStageHtml
+            '  </div>'
+        ) -join "`r`n"
+    } else {
+        $previewBoxHtml = ""
+    }
 
-        $jsEnablePreview = if ($previewEnabled) { "true" } else { "false" }
+    $jsEnablePreview = if ($previewEnabled) { "true" } else { "false" }
 
     $jsHelperMismatchBool = if ($majorMismatch) { "true" } else { "false" }
     $jsHelperMismatchMsg = $mismatchMsg | ConvertTo-Json -Compress
@@ -2086,94 +2416,102 @@ try {
     $templateText = Resolve-HtmlTemplateText -BaseDir $ScriptDir -TargetOutDir $OutPath
 
     $stageLabelMap = @{
-      "pre_birth"     = T "LIFE_STAGE_PRE_BIRTH"
-      "newborn"       = T "LIFE_STAGE_NEWBORN"
-      "toddler"       = T "LIFE_STAGE_TODDLER"
-      "elementary"    = T "LIFE_STAGE_ELEMENTARY"
-      "middle_school" = T "LIFE_STAGE_MIDDLE_SCHOOL"
-      "college"       = T "LIFE_STAGE_COLLEGE"
+        "pre_birth"     = T "LIFE_STAGE_PRE_BIRTH"
+        "newborn"       = T "LIFE_STAGE_NEWBORN"
+        "toddler"       = T "LIFE_STAGE_TODDLER"
+        "elementary"    = T "LIFE_STAGE_ELEMENTARY"
+        "middle_school" = T "LIFE_STAGE_MIDDLE_SCHOOL"
+        "college"       = T "LIFE_STAGE_COLLEGE"
     }
 
     $ageTop5Arr = @(
-  $yearCounts.GetEnumerator() |
-      Where-Object { $_.Key -match '^\d{4}$' } |
-      Sort-Object -Property @{ Expression = { [int]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Key }; Descending = $false } |
-      Select-Object -First 5 |
-      ForEach-Object {
-          $yr = [int]$_.Key
-          $age = if ($script:UserCfg -and $script:UserCfg.HasBirthYear) { $yr - [int]$script:UserCfg.BirthYear } else { $null }
-          $stage = if ($null -eq $age) {
-              ""
-          } elseif ($age -lt 0) {
-              "pre_birth"
-          } elseif ($age -eq 0) {
-              "newborn"
-          } elseif ($age -le 5) {
-              "toddler"
-          } elseif ($age -le 11) {
-              "elementary"
-          } elseif ($age -le 14) {
-              "middle_school"
-          } else {
-              "college"
-          }
+        $yearCounts.GetEnumerator() |
+            Where-Object { $_.Key -match '^\d{4}$' } |
+            Sort-Object -Property @{ Expression = { [int]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Key }; Descending = $false } |
+            Select-Object -First 5 |
+            ForEach-Object {
+                $yr = [int]$_.Key
+                $age = if ($script:UserCfg -and $script:UserCfg.HasBirthYear) { $yr - [int]$script:UserCfg.BirthYear } else { $null }
+                $stage = if ($null -eq $age) {
+                    ""
+                } elseif ($age -lt 0) {
+                    "pre_birth"
+                } elseif ($age -eq 0) {
+                    "newborn"
+                } elseif ($age -le 5) {
+                    "toddler"
+                } elseif ($age -le 11) {
+                    "elementary"
+                } elseif ($age -le 14) {
+                    "middle_school"
+                } else {
+                    "college"
+                }
 
-          $stageLabel = if (-not [string]::IsNullOrWhiteSpace($stage) -and $stageLabelMap.ContainsKey($stage)) {
-              $stageLabelMap[$stage]
-          } else {
-              ""
-          }
-          $stageRegex = if (-not [string]::IsNullOrWhiteSpace($stage) -and $script:LangRegexMap.ContainsKey($stage)) {
-              $script:LangRegexMap[$stage]
-          } else {
-              ""
-          }
-          $agePad = if ($null -ne $age) { ([Math]::Max(0, [int]$age)).ToString("00") } else { "" }
+                $stageLabel = if (-not [string]::IsNullOrWhiteSpace($stage) -and $stageLabelMap.ContainsKey($stage)) {
+                    $stageLabelMap[$stage]
+                } else {
+                    ""
+                }
+                $stageRegex = if (-not [string]::IsNullOrWhiteSpace($stage) -and $script:LangRegexMap.ContainsKey($stage)) {
+                    $script:LangRegexMap[$stage]
+                } else {
+                    ""
+                }
+                $agePad = if ($null -ne $age) { ([Math]::Max(0, [int]$age)).ToString("00") } else { "" }
 
-          [PSCustomObject]@{
-              key        = [string]$_.Key
-              rel_year   = $yr
-              age_approx = $age
-              age_pad    = $agePad
-              life_stage = $stage
-              label      = $stageLabel
-              regex      = $stageRegex
-              count      = [int]$_.Value
-          }
-      }
+                [PSCustomObject]@{
+                    key        = [string]$_.Key
+                    rel_year   = $yr
+                    age_approx = $age
+                    age_pad    = $agePad
+                    life_stage = $stage
+                    label      = $stageLabel
+                    regex      = $stageRegex
+                    count      = [int]$_.Value
+                }
+            }
     )
 
+    $ageTop5Json = if ($ageTop5Arr.Count -gt 0) {
+        ($ageTop5Arr | ConvertTo-Json -Depth 4 -Compress) -replace '</script>', '<\/script>'
+    } else {
+        "[]"
+    }
+    $userBirthYearJson = if ($script:UserCfg -and $script:UserCfg.HasBirthYear) {
+        [string][int]$script:UserCfg.BirthYear
+    } else {
+        "null"
+    }
 
-        $ageTop5Json = if ($ageTop5Arr.Count -gt 0) {
-            ($ageTop5Arr | ConvertTo-Json -Depth 4 -Compress) -replace '</script>', '<\/script>'
-        } else {
-            "[]"
-        }
-        $userBirthYearJson = if ($script:UserCfg -and $script:UserCfg.HasBirthYear) {
-            [string][int]$script:UserCfg.BirthYear
-        } else {
-            "null"
-        }
+    $audioHdrSb = [System.Text.StringBuilder]::new()
+    if ($showAudioCheckCols) {
+        [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colReplayGain)</th>")
+        [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colMeasuredDb)</th>")
+        [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colPeakDb)</th>")
+        [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colGainAdjust)</th>")
+    }
+    $audioCheckHeadersHtml = $audioHdrSb.ToString()
 
-        $audioHdrSb = [System.Text.StringBuilder]::new()
-        if ($showAudioCheckCols) {
-            [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colReplayGain)</th>")
-            [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colMeasuredDb)</th>")
-            [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colPeakDb)</th>")
-            [void]$audioHdrSb.AppendLine("      <th class='dash-only'>$(Html-Enc $colGainAdjust)</th>")
-        }
-        $audioCheckHeadersHtml = $audioHdrSb.ToString()
+    $rowsSb = [System.Text.StringBuilder]::new([Math]::Max(16384, $total * 1800))
+    $syncBadgeCache = @{
+        "LOCKED"  = "<span class='badge badge-sync-locked'>LOCKED</span>"
+        "PARTIAL" = "<span class='badge badge-sync-partial'>PARTIAL</span>"
+        "DRIFT"   = "<span class='badge badge-sync-drift'>DRIFT</span>"
+    }
 
-        $rowsSb = [System.Text.StringBuilder]::new([Math]::Max(16384, $total * 1800))
-        $syncBadgeCache = @{
-            "LOCKED"  = "<span class='badge badge-sync-locked'>LOCKED</span>"
-            "PARTIAL" = "<span class='badge badge-sync-partial'>PARTIAL</span>"
-            "DRIFT"   = "<span class='badge badge-sync-drift'>DRIFT</span>"
-        }
+
+
+
+    # 変更後
+        $htmlGenSw = [System.Diagnostics.Stopwatch]::StartNew()
+        $htmlGenIdx = 0
+        $htmlGenStep = [Math]::Max(1, [int][Math]::Floor([Math]::Max(1, $total) / 200))
 
         foreach ($it in $items) {
-            $kindLower = if ([string]::IsNullOrWhiteSpace($it.kind)) { "file" } else { $it.kind.Trim().ToLowerInvariant() }
-            $isNonMediaBlank = ($kindLower -eq "image" -or $kindLower -eq "document" -or $kindLower -eq "file")
+            $kindLower       = if ([string]::IsNullOrWhiteSpace($it.kind)) { "file" } else { $it.kind.Trim().ToLowerInvariant() }
+            $isImageResOnly  = ($kindLower -eq "image")
+            $isNonMediaBlank = ($kindLower -eq "document" -or $kindLower -eq "file")
             $isAudioOnlyRes  = ($kindLower -eq "audio")
             $canShowDuration = ($kindLower -eq "video" -or $kindLower -eq "audio")
 
@@ -2223,6 +2561,12 @@ try {
                 $aBlankCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
                 for ($i = 0; $i -lt $aBlankCols; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
                 for ($i = 0; $i -lt 4; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
+            } elseif ($isImageResOnly) {
+                [void]$rowsSb.Append("<td class='dash-only'>$(Format-TextOrNaCell $it.resolution)</td>")
+                for ($i = 0; $i -lt 5; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
+                $aBlankCols = $(if ($showAudioCheckCols) { 7 } else { 3 }) + $audioAddedCols
+                for ($i = 0; $i -lt $aBlankCols; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
+                for ($i = 0; $i -lt 4; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
             } elseif ($isAudioOnlyRes) {
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-TextOrNaCell $it.resolution)</td>")
                 for ($i = 0; $i -lt 5; $i++) { [void]$rowsSb.Append("<td class='dash-only'></td>") }
@@ -2241,7 +2585,7 @@ try {
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-AudioTagCell $it.audio_title)</td>")
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-AudioTagCell $it.audio_composer)</td>")
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-AudioTagCell $it.audio_lyricist)</td>")
-                [void]$rowsSb.Append("<td class='dash-only'>$(Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec)</td>")
+                [void]$rowsSb.Append("<td class='dash-only'>$(Format-YtReadyModeBadge $it.yt_ready_mode $it.codec_tier $it.v_profile $it.v_level $it.v_codec $kindLower $it.v_codec)</td>")
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-YtBoolCell $it.yt_progressive)</td>")
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-YtBoolCell $it.yt_cfr)</td>")
                 [void]$rowsSb.Append("<td class='dash-only'>$(Format-YtBoolCell $it.yt_audio_48k)</td>")
@@ -2278,145 +2622,157 @@ try {
             [void]$rowsSb.Append("<td class='dash-only'>$(Format-EncoderToolCell $it.edit_software)</td>")
 
             [void]$rowsSb.Append("</tr>")
+
+            $htmlGenIdx++
+            if (($htmlGenIdx % $htmlGenStep -eq 0) -or ($htmlGenIdx -eq $total)) {
+                $pctHtml = if ($total -gt 0) { [int][Math]::Min(100, [Math]::Round(($htmlGenIdx / [double]$total) * 100)) } else { 100 }
+                $estHtml = Format-EstRemainText -Stopwatch $htmlGenSw -Done ([int64]$htmlGenIdx) -Total ([int64][Math]::Max(1, $total))
+                Write-Progress -Activity "CHRONO-PULSE HTML Build" -Status "$pctHtml% ($htmlGenIdx/$total) | $estHtml" -PercentComplete $pctHtml
+            }
         }
 
-        $jsLifeStageRegexMap = if ($null -ne $script:LangRegexMap -and $script:LangRegexMap.Count -gt 0) {
-              ($script:LangRegexMap | ConvertTo-Json -Compress) -replace '</script>', '<\/script>'
-          } else {
-              "{}"
-          }
+        Write-Progress -Activity "CHRONO-PULSE HTML Build" -Completed
 
-        $replacements = [ordered]@{
-            "__LANG_CODE__"                 = (Html-Enc $script:ActiveLangCode)
-            "__THEME_PREF__"                = (Html-Enc $Theme)
-            "__INIT_MODE__"                 = (Html-Enc $initModeLower)
-            "__DOC_TITLE_STAMP__"           = $docTitleStamp
-            "__SCRIPT_VER_FULL__"           = (Html-Enc "$ScriptVersion ($ScriptRelease)")
-            "__EXTERNAL_CSS__"              = $externalCssText
-            "__LBL_SYNC_MODE__"             = (Html-Enc $lblSyncMode)
-            "__LBL_DASH_MODE__"             = (Html-Enc $lblDashMode)
-            "__LBL_STATUS_BTN__"            = (Html-Enc $lblStatusBtn)
-            "__TITLE_CHART_SW__"            = (Html-Enc (T "Switch right summary pane between TOP 5 RELICS and TIMELINE CHART"))
-            "__LBL_CHART_SW_BTN__"          = (Html-Enc $lblChartSwBtn)
-            "__GSHEET_BTN_CLS__"            = (Html-Enc $gsheetBtnCls)
-            "__GSHEET_BTN_TIP__"            = (Html-Enc $gsheetBtnTip)
-            "__GSHEET_ARIA_DISABLED__"      = ([string](-not $gsheetCfg.Enabled)).ToLowerInvariant()
-            "__TITLE_SCRIPT_BTN__"          = (Html-Enc (T "Download APPLY & UNDO scripts (enabled when PARTIAL or DRIFT is selected with >= 1 row)"))
-            "__LBL_SCRIPT_BTN__"            = (Html-Enc (T "Script"))
-            "__LBL_GUIDE_LINK__"            = (Html-Enc (T "description"))
-            "__LBL_MEM_WARN__"              = (Html-Enc $lblMemWarn)
-            "__LBL_LIGHT__"                 = (Html-Enc $lblLight)
-            "__LBL_DARK__"                  = (Html-Enc $lblDark)
-            "__LBL_AUTO__"                  = (Html-Enc $lblAuto)
-            "__DRAWER_BODY_HTML__"          = $drawerBodyHtml
-            "__TITLE_SHOWN_CARD__"          = (Html-Enc (T "Click to load 500 more rows (initial: 100)"))
-            "__LBL_SHOWN__"                 = (Html-Enc $lblShown)
-            "__LBL_LOAD_MORE__"             = (Html-Enc $lblLoadMore)
-            "__INIT_DISP_FORMATTED__"       = $initDispFormatted
-            "__TOTAL_FORMATTED__"           = $totalFormatted
-            "__LBL_MAX_FETCH__"             = (Html-Enc $lblMaxFetch)
-            "__MAX_SAFE_ROWS_FORMATTED__"   = $maxSafeRowsFormatted
-            "__LBL_TOTAL__"                 = (Html-Enc $lblTotal)
-            "__LBL_LOCKED__"                = (Html-Enc $lblLocked)
-            "__LBL_PARTIAL__"               = (Html-Enc $lblPartial)
-            "__LBL_DRIFT__"                 = (Html-Enc $lblDrift)
-            "__LBL_TOP5_TITLE__"            = (Html-Enc $lblTop5Title)
-            "__LBL_ALL_LOADED_TAG__"        = (Html-Enc $lblAllLoadedTag)
-            "__LBL_CHART_TITLE__"           = (Html-Enc $lblChartTitle)
-            "__LBL_ALL__"                   = (Html-Enc (T "ALL"))
-            "__TOTAL__"                     = [string]$total
-            "__LOCKED__"                    = [string]$locked
-            "__PARTIAL__"                   = [string]$partial
-            "__DRIFT__"                     = [string]$drift
-            "__KIND_OPTIONS_HTML__"         = $kindOptionsHtml
-            "__MISMATCH_ITEMS__"            = [string]$mismatchItems
-            "__GPS_ITEMS__"                 = [string]$gpsItems
-            "__AUDIO_ITEMS__"               = [string]$audioItems
-            "__LBL_CLEAR_FILTER__"          = (Html-Enc $lblClearFilter)
-            "__LBL_ROWS__"                  = (Html-Enc (T "Rows"))
-            "__RESOLVED_TARGET__"           = (Html-Enc $resolvedTarget)
-            "__GRP_RESOLVED_DATE__"         = (Html-Enc $grpResolvedDate)
-            "__GRP_MUSICBRAINZ__"           = (Html-Enc $grpMusicBrainz)
-            "__GRP_EMBEDDED_TAG__"          = (Html-Enc $grpEmbeddedTag)
-            "__GRP_NAME_PARSED__"           = (Html-Enc $grpNameParsed)
-            "__GRP_FILE_SYSTEM__"           = (Html-Enc $grpFileSystem)
-            "__GRP_GENERAL__"               = (Html-Enc $grpGeneral)
-            "__GRP_VIDEO__"                 = (Html-Enc $grpVideo)
-            "__AUDIO_GROUP_COLSPAN__"       = [string]$audioGroupColspan
-            "__GRP_AUDIO__"                 = (Html-Enc $grpAudio)
-            "__GRP_STREAM_COMPAT__"         = (Html-Enc $grpStreamCompat)
-            "__GRP_SOURCE_TOOL__"           = (Html-Enc $grpSourceTool)
-            "__COL_FILE_NAME__"             = (Html-Enc $colFileName)
-            "__COL_SYNC_STATUS__"           = (Html-Enc $colSyncStatus)
-            "__COL_CREATED__"               = (Html-Enc $colCreated)
-            "__COL_MODIFIED__"              = (Html-Enc $colModified)
-            "__COL_RELEASED__"              = (Html-Enc $colReleased)
-            "__COL_CAPTURED__"              = (Html-Enc $colCaptured)
-            "__COL_TYPE_FORMAT__"           = (Html-Enc $colTypeFormat)
-            "__COL_BADGES__"                = (Html-Enc $colBadges)
-            "__COL_FILE_SIZE__"             = (Html-Enc $colFileSize)
-            "__COL_DURATION__"              = (Html-Enc $colDuration)
-            "__COL_RESOLUTION__"            = (Html-Enc $colResolution)
-            "__COL_FPS__"                   = (Html-Enc $colFps)
-            "__COL_CODEC__"                 = (Html-Enc $colCodec)
-            "__COL_BITRATE__"               = (Html-Enc $colBitrate)
-            "__COL_COLOR_SPACE__"           = (Html-Enc $colColorSpace)
-            "__COL_HDR__"                   = (Html-Enc $colHdr)
-            "__COL_SAMPLE_RATE__"           = (Html-Enc $colSampleRate)
-            "__AUDIO_CHECK_HEADERS__"       = $audioCheckHeadersHtml
-            "__COL_AUDIO_ARTIST__"          = (Html-Enc $colAudioArtist)
-            "__COL_AUDIO_ALBUM__"           = (Html-Enc $colAudioAlbum)
-            "__COL_AUDIO_TRACK_NO__"        = (Html-Enc $colAudioTrackNo)
-            "__COL_AUDIO_TITLE__"           = (Html-Enc $colAudioTitle)
-            "__COL_AUDIO_COMPOSER__"        = (Html-Enc $colAudioComposer)
-            "__COL_AUDIO_LYRICIST__"        = (Html-Enc $colAudioLyricist)
-            "__COL_PROFILE_TIER__"          = (Html-Enc $colProfileTier)
-            "__COL_PROGRESSIVE__"           = (Html-Enc $colProgressive)
-            "__COL_CFR__"                   = (Html-Enc $colCfr)
-            "__COL_AUDIO_48K__"             = (Html-Enc $colAudio48k)
-            "__COL_DEVICE_CAM__"            = (Html-Enc $colDeviceCam)
-            "__COL_ENCODER_TOOL__"          = (Html-Enc $colEncoderTool)
-            "__ROWS_HTML__"                 = $rowsSb.ToString()
-            "__LBL_FILE_INSPECTOR__"        = (Html-Enc (T "FILE INSPECTOR"))
-            "__TITLE_PREV_ROW__"            = (Html-Enc (T "Previous matched row"))
-            "__TITLE_NEXT_ROW__"            = (Html-Enc (T "Next matched row"))
-            "__TITLE_CLOSE__"               = (Html-Enc (T "Close"))
-            "__LBL_PINNED__"                = (Html-Enc (T "PINNED"))
-            "__PREVIEW_BOX_HTML__"          = $previewBoxHtml
-            "__LBL_TAB_TIMELINE__"          = (Html-Enc $lblTabTimeline)
-            "__LBL_TAB_SUMMARY__"           = (Html-Enc $lblTabSummary)
-            "__LBL_TIME_ORDER_HDR__"        = (Html-Enc $lblTimeOrderHdr)
-            "__LBL_SOURCE__"                = (Html-Enc (T "SOURCE"))
-            "__JS_MAX_SAFE_ROWS__"          = [string]$jsMaxSafeRows
-            "__JS_HOVER_DELAY_MS__"         = [string]$jsHoverDelayMs
-            "__JS_PREFIX_LITERAL__"         = $jsPrefixLiteral
-            "__JS_INIT_MODE_LITERAL__"      = $jsInitModeLiteral
-            "__JS_GS_NOT_CFG_MSG__"         = $jsGsNotCfgMsgLiteral
-            "__JS_RAW_HELPER_JSON_B64__"    = $jsRawHelperJsonB64
-            "__JS_FULL_TSV_B64__"          = $jsFullTsvB64
-            "__JS_I18N_MAP__"               = $jsI18nMap
-            "__JS_HELPER_MISMATCH_BOOL__"   = $jsHelperMismatchBool
-            "__JS_HELPER_MISMATCH_MSG__"    = $jsHelperMismatchMsg
-            "__AGE_TOP5_JSON__"             = $ageTop5Json
-            "__USER_BIRTH_YEAR_JSON__"      = $userBirthYearJson
-            "__JS_GS_ENABLED__"             = $jsGsEnabled
-            "__JS_GS_WEB_APP_URL__"         = $jsGsWebAppUrl
-            "__JS_GS_SPREADSHEET_ID__"      = $jsGsSpreadsheetId
-            "__JS_GS_CHUNK_SIZE__"          = [string]$jsGsChunkSize
-            "__JS_ENABLE_PREVIEW__"         = $jsEnablePreview
-            "__JS_BRIDGE_PORT__"            = [string]$jsBridgePort
-            "__JS_BRIDGE_TOKEN_LITERAL__"   = $jsBridgeTokenLiteral
-            "__JS_TOP_HEADER_ROW__"         = $jsTopHeaderRow
-            "__JS_SUB_HEADER_ROW__"         = $jsSubHeaderRow
-            "__JS_LIFE_STAGE_REGEX_MAP__" = $jsLifeStageRegexMap
-        }
 
-        $htmlFinal = $templateText
-        foreach ($kv in $replacements.GetEnumerator()) {
-            $htmlFinal = $htmlFinal.Replace([string]$kv.Key, [string]$kv.Value)
-        }
-    $htmlFinal = $htmlFinal.Replace("var AGE_TOP5_DATA = __AGE_TOP5_JSON__;", "var AGE_TOP5_DATA = $ageTop5Json;")
-    $htmlFinal = $htmlFinal.Replace("var USER_BIRTH_YEAR_DATA = __USER_BIRTH_YEAR_JSON__;", "var USER_BIRTH_YEAR_DATA = $userBirthYearJson;")
+
+
+
+
+    $jsLifeStageRegexMap = if ($null -ne $script:LangRegexMap -and $script:LangRegexMap.Count -gt 0) {
+        ($script:LangRegexMap | ConvertTo-Json -Compress) -replace '</script>', '<\/script>'
+    } else {
+        "{}"
+    }
+
+    $replacements = [ordered]@{
+        "__LANG_CODE__"                 = (Html-Enc $script:ActiveLangCode)
+        "__THEME_PREF__"                = (Html-Enc $Theme)
+        "__INIT_MODE__"                 = (Html-Enc $initModeLower)
+        "__DOC_TITLE_STAMP__"           = $docTitleStamp
+        "__SCRIPT_VER_FULL__"           = (Html-Enc "$ScriptVersion ($ScriptRelease)")
+        "__EXTERNAL_CSS__"              = $externalCssText
+        "__LBL_SYNC_MODE__"             = (Html-Enc $lblSyncMode)
+        "__LBL_DASH_MODE__"             = (Html-Enc $lblDashMode)
+        "__LBL_STATUS_BTN__"            = (Html-Enc $lblStatusBtn)
+        "__TITLE_CHART_SW__"            = (Html-Enc (T "Switch right summary pane between TOP 5 RELICS and TIMELINE CHART"))
+        "__LBL_CHART_SW_BTN__"          = (Html-Enc $lblChartSwBtn)
+        "__GSHEET_BTN_CLS__"            = (Html-Enc $gsheetBtnCls)
+        "__GSHEET_BTN_TIP__"            = (Html-Enc $gsheetBtnTip)
+        "__GSHEET_ARIA_DISABLED__"      = ([string](-not $gsheetCfg.Enabled)).ToLowerInvariant()
+        "__TITLE_SCRIPT_BTN__"          = (Html-Enc (T "Download APPLY & UNDO scripts (enabled when PARTIAL or DRIFT is selected with >= 1 row)"))
+        "__LBL_SCRIPT_BTN__"            = (Html-Enc (T "Script"))
+        "__LBL_GUIDE_LINK__"            = (Html-Enc (T "description"))
+        "__LBL_MEM_WARN__"              = (Html-Enc $lblMemWarn)
+        "__LBL_LIGHT__"                 = (Html-Enc $lblLight)
+        "__LBL_DARK__"                  = (Html-Enc $lblDark)
+        "__LBL_AUTO__"                  = (Html-Enc $lblAuto)
+        "__DRAWER_BODY_HTML__"          = $drawerBodyHtml
+        "__TITLE_SHOWN_CARD__"          = (Html-Enc (T "Click to load 500 more rows (initial: 100)"))
+        "__LBL_SHOWN__"                 = (Html-Enc $lblShown)
+        "__LBL_LOAD_MORE__"             = (Html-Enc $lblLoadMore)
+        "__INIT_DISP_FORMATTED__"       = $initDispFormatted
+        "__TOTAL_FORMATTED__"           = $totalFormatted
+        "__LBL_MAX_FETCH__"             = (Html-Enc $lblMaxFetch)
+        "__MAX_SAFE_ROWS_FORMATTED__"   = $maxSafeRowsFormatted
+        "__LBL_TOTAL__"                 = (Html-Enc $lblTotal)
+        "__LBL_LOCKED__"                = (Html-Enc $lblLocked)
+        "__LBL_PARTIAL__"               = (Html-Enc $lblPartial)
+        "__LBL_DRIFT__"                 = (Html-Enc $lblDrift)
+        "__LBL_TOP5_TITLE__"            = (Html-Enc $lblTop5Title)
+        "__LBL_ALL_LOADED_TAG__"        = (Html-Enc $lblAllLoadedTag)
+        "__LBL_CHART_TITLE__"           = (Html-Enc $lblChartTitle)
+        "__LBL_ALL__"                   = (Html-Enc (T "ALL"))
+        "__TOTAL__"                     = [string]$total
+        "__LOCKED__"                    = [string]$locked
+        "__PARTIAL__"                   = [string]$partial
+        "__DRIFT__"                     = [string]$drift
+        "__KIND_OPTIONS_HTML__"         = $kindOptionsHtml
+        "__MISMATCH_ITEMS__"            = [string]$mismatchItems
+        "__GPS_ITEMS__"                 = [string]$gpsItems
+        "__AUDIO_ITEMS__"               = [string]$audioItems
+        "__LBL_CLEAR_FILTER__"          = (Html-Enc $lblClearFilter)
+        "__LBL_ROWS__"                  = (Html-Enc (T "Rows"))
+        "__RESOLVED_TARGET__"           = (Html-Enc $resolvedTarget)
+        "__GRP_RESOLVED_DATE__"         = (Html-Enc $grpResolvedDate)
+        "__GRP_MUSICBRAINZ__"           = (Html-Enc $grpMusicBrainz)
+        "__GRP_EMBEDDED_TAG__"          = (Html-Enc $grpEmbeddedTag)
+        "__GRP_NAME_PARSED__"           = (Html-Enc $grpNameParsed)
+        "__GRP_FILE_SYSTEM__"           = (Html-Enc $grpFileSystem)
+        "__GRP_GENERAL__"               = (Html-Enc $grpGeneral)
+        "__GRP_VIDEO__"                 = (Html-Enc $grpVideo)
+        "__AUDIO_GROUP_COLSPAN__"       = [string]$audioGroupColspan
+        "__GRP_AUDIO__"                 = (Html-Enc $grpAudio)
+        "__GRP_STREAM_COMPAT__"         = (Html-Enc $grpStreamCompat)
+        "__GRP_SOURCE_TOOL__"           = (Html-Enc $grpSourceTool)
+        "__COL_FILE_NAME__"             = (Html-Enc $colFileName)
+        "__COL_SYNC_STATUS__"           = (Html-Enc $colSyncStatus)
+        "__COL_CREATED__"               = (Html-Enc $colCreated)
+        "__COL_MODIFIED__"              = (Html-Enc $colModified)
+        "__COL_RELEASED__"              = (Html-Enc $colReleased)
+        "__COL_CAPTURED__"              = (Html-Enc $colCaptured)
+        "__COL_TYPE_FORMAT__"           = (Html-Enc $colTypeFormat)
+        "__COL_BADGES__"                = (Html-Enc $colBadges)
+        "__COL_FILE_SIZE__"             = (Html-Enc $colFileSize)
+        "__COL_DURATION__"              = (Html-Enc $colDuration)
+        "__COL_RESOLUTION__"            = (Html-Enc $colResolution)
+        "__COL_FPS__"                   = (Html-Enc $colFps)
+        "__COL_CODEC__"                 = (Html-Enc $colCodec)
+        "__COL_BITRATE__"               = (Html-Enc $colBitrate)
+        "__COL_COLOR_SPACE__"           = (Html-Enc $colColorSpace)
+        "__COL_HDR__"                   = (Html-Enc $colHdr)
+        "__COL_SAMPLE_RATE__"           = (Html-Enc $colSampleRate)
+        "__AUDIO_CHECK_HEADERS__"       = $audioCheckHeadersHtml
+        "__COL_AUDIO_ARTIST__"          = (Html-Enc $colAudioArtist)
+        "__COL_AUDIO_ALBUM__"           = (Html-Enc $colAudioAlbum)
+        "__COL_AUDIO_TRACK_NO__"        = (Html-Enc $colAudioTrackNo)
+        "__COL_AUDIO_TITLE__"           = (Html-Enc $colAudioTitle)
+        "__COL_AUDIO_COMPOSER__"        = (Html-Enc $colAudioComposer)
+        "__COL_AUDIO_LYRICIST__"        = (Html-Enc $colAudioLyricist)
+        "__COL_PROFILE_TIER__"          = (Html-Enc $colProfileTier)
+        "__COL_PROGRESSIVE__"           = (Html-Enc $colProgressive)
+        "__COL_CFR__"                   = (Html-Enc $colCfr)
+        "__COL_AUDIO_48K__"             = (Html-Enc $colAudio48k)
+        "__COL_DEVICE_CAM__"            = (Html-Enc $colDeviceCam)
+        "__COL_ENCODER_TOOL__"          = (Html-Enc $colEncoderTool)
+        "__ROWS_HTML__"                 = $rowsSb.ToString()
+        "__LBL_FILE_INSPECTOR__"        = (Html-Enc (T "FILE INSPECTOR"))
+        "__TITLE_PREV_ROW__"            = (Html-Enc (T "Previous matched row"))
+        "__TITLE_NEXT_ROW__"            = (Html-Enc (T "Next matched row"))
+        "__TITLE_CLOSE__"               = (Html-Enc (T "Close"))
+        "__LBL_PINNED__"                = (Html-Enc (T "PINNED"))
+        "__PREVIEW_BOX_HTML__"          = $previewBoxHtml
+        "__LBL_TAB_TIMELINE__"          = (Html-Enc $lblTabTimeline)
+        "__LBL_TAB_SUMMARY__"           = (Html-Enc $lblTabSummary)
+        "__LBL_TIME_ORDER_HDR__"        = (Html-Enc $lblTimeOrderHdr)
+        "__LBL_SOURCE__"                = (Html-Enc (T "SOURCE"))
+        "__JS_MAX_SAFE_ROWS__"          = [string]$jsMaxSafeRows
+        "__JS_HOVER_DELAY_MS__"         = [string]$jsHoverDelayMs
+        "__JS_PREFIX_LITERAL__"         = $jsPrefixLiteral
+        "__JS_INIT_MODE_LITERAL__"      = $jsInitModeLiteral
+        "__JS_GS_NOT_CFG_MSG__"         = $jsGsNotCfgMsgLiteral
+        "__JS_RAW_HELPER_JSON_B64__"    = $jsRawHelperJsonB64
+        "__JS_FULL_TSV_B64__"          = $jsFullTsvB64
+        "__JS_I18N_MAP__"               = $jsI18nMap
+        "__JS_HELPER_MISMATCH_BOOL__"   = $jsHelperMismatchBool
+        "__JS_HELPER_MISMATCH_MSG__"    = $jsHelperMismatchMsg
+        "__AGE_TOP5_JSON__"             = $ageTop5Json
+        "__USER_BIRTH_YEAR_JSON__"      = $userBirthYearJson
+        "__JS_GS_ENABLED__"             = $jsGsEnabled
+        "__JS_GS_WEB_APP_URL__"         = $jsGsWebAppUrl
+        "__JS_GS_SPREADSHEET_ID__"      = $jsGsSpreadsheetId
+        "__JS_GS_CHUNK_SIZE__"          = [string]$jsGsChunkSize
+        "__JS_ENABLE_PREVIEW__"         = $jsEnablePreview
+        "__JS_BRIDGE_PORT__"            = [string]$jsBridgePort
+        "__JS_BRIDGE_TOKEN_LITERAL__"   = $jsBridgeTokenLiteral
+        "__JS_TOP_HEADER_ROW__"         = $jsTopHeaderRow
+        "__JS_SUB_HEADER_ROW__"         = $jsSubHeaderRow
+        "__JS_LIFE_STAGE_REGEX_MAP__" = $jsLifeStageRegexMap
+    }
+
+    $htmlFinal = $templateText
+    foreach ($kv in $replacements.GetEnumerator()) {
+        $htmlFinal = $htmlFinal.Replace([string]$kv.Key, [string]$kv.Value)
+    }
 
     [System.IO.File]::WriteAllText($htmlPath, $htmlFinal, $utf8NoBom)
     Write-MpLog -Stage "WRITE_HTML" -Message "Wrote HTML '$htmlPath' ($total rows)" -Level "DEBUG"

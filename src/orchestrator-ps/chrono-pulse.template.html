@@ -1,6 +1,6 @@
-<! Release: 1.03.05.0 >
+<!-- Release: 1.03.09.5 -->
 <!DOCTYPE html>
-<html lang="__LANG_CODE__" data-theme-pref="__THEME_PREF__" data-view-mode="__INIT_MODE__" data-chart-mode="relics">
+<html lang="__LANG_CODE__" data-theme-pref="__THEME_PREF__" data-view-mode="__INIT_MODE__" data-chart-mode="chart">
 <head>
 <meta charset="UTF-8">
 <title>CHRONO-PULSE__DOC_TITLE_STAMP___Ver__SCRIPT_VER_FULL__.html</title>
@@ -15,27 +15,123 @@ __EXTERNAL_CSS__
     opacity: 0;
   }
 
-  /* Keep TOTAL hidden temporarily and lock card pane width to 250px */
-  .summary-pane,
-  html[data-hide-total="1"] .summary-pane {
-    grid-template-columns: 250px minmax(0, 1fr) !important;
+  /* SHOWN card full-width progress bar (Light / Dark) */
+  .shown-gauge-card {
+    position: relative;
+    overflow: hidden;
+    --fill-pct: 0%;
   }
-  .summary-pane > .starters-pair {
-    width: 250px !important;
-    min-width: 250px !important;
-    max-width: 250px !important;
+  .shown-gauge-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--fill-pct, 0%);
+    background: color-mix(in srgb, var(--accent, #6366f1) 22%, transparent);
+    transition: width 0.25s ease;
+    pointer-events: none;
+    z-index: 0;
   }
-  @media (max-width: 820px) {
+  html[data-theme="dark"] .shown-gauge-card::before {
+    background: color-mix(in srgb, var(--accent, #818cf8) 28%, transparent);
+  }
+  .shown-gauge-card > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Fixed 150px square starter card + 150px TOP5 pane (+30pt width margin) */
     .summary-pane,
     html[data-hide-total="1"] .summary-pane {
-      grid-template-columns: 1fr !important;
+      display: grid;
+      grid-template-columns: 150px minmax(0, 800px) !important;
+      gap: 12px;
+      align-items: start;
     }
     .summary-pane > .starters-pair {
-      width: 100% !important;
-      min-width: 0 !important;
-      max-width: 100% !important;
+      width: 150px !important;
+      min-width: 150px !important;
+      max-width: 150px !important;
+      height: 150px;
     }
-  }
+    .starters-pair > .card {
+      width: 150px;
+      height: 150px;
+      min-width: 150px;
+      max-width: 150px;
+      min-height: 150px;
+      max-height: 150px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+    .top5-typefmt-panel {
+      width: 100%;
+      max-width: 800px;
+      height: 150px;
+      min-height: 150px;
+      max-height: 150px;
+      min-width: 0;
+      box-sizing: border-box;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .top5-typefmt-panel > div {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .top5-bar-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    @media (max-width: 960px) {
+      .summary-pane,
+      html[data-hide-total="1"] .summary-pane {
+        grid-template-columns: 150px minmax(0, 1fr) !important;
+      }
+      .summary-pane > .starters-pair {
+        width: 150px !important;
+        min-width: 150px !important;
+        max-width: 150px !important;
+        height: 150px;
+      }
+      .starters-pair > .card {
+        width: 150px;
+        height: 150px;
+      }
+      .top5-typefmt-panel {
+        max-width: 100%;
+        height: 150px;
+      }
+    }
+    @media (max-width: 720px) {
+      .summary-pane,
+      html[data-hide-total="1"] .summary-pane {
+        grid-template-columns: 1fr !important;
+      }
+      .summary-pane > .starters-pair {
+        width: 150px !important;
+        min-width: 150px !important;
+        max-width: 150px !important;
+        height: 150px;
+      }
+      .starters-pair > .card {
+        width: 150px;
+        height: 150px;
+        min-height: 150px;
+      }
+      .top5-typefmt-panel {
+        height: 150px;
+      }
+    }
+
   .starters-pair {
     display: grid;
     grid-template-columns: 1fr;
@@ -61,6 +157,84 @@ __EXTERNAL_CSS__
     color: var(--text);
     border-color: var(--accent, #6366f1);
   }
+
+  /* Inline age + cohort badge beside year in TOP5 chart (zero-aligned track start) */
+  .top5-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .top5-bar-label-left {
+    flex: 0 0 54px;
+    width: 54px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+  .top5-stage-badge {
+    flex: 0 0 136px;
+    width: 136px;
+    min-width: 136px;
+    max-width: 136px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+    text-transform: uppercase;
+    box-sizing: border-box;
+  }
+  .top5-stage-badge.is-empty {
+    visibility: hidden;
+  }
+  .top5-bar-track {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    justify-content: flex-start;
+  }
+  .top5-bar-fill {
+    margin-left: 0;
+  }
+
+  /* Age chip next to year in table */
+  .age-inline-chip {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    background: color-mix(in srgb, var(--accent, #6366f1) 18%, transparent);
+    color: var(--text);
+    vertical-align: middle;
+  }
+
+  /* Keep column visibility identical across sync and dashboard; only scroll position changes */
+  html[data-view-mode="dashboard"] #mpTbl .dash-only,
+  html[data-view-mode="sync"] #mpTbl .dash-only {
+    display: table-cell;
+  }
+
+  /* Hide Artist / Composer badges in HTML Badges column only (keep TSV/Sheet data intact) */
+    #mpTbl tbody tr td:nth-child(13) .badge[data-badge-type="artist" i],
+    #mpTbl tbody tr td:nth-child(13) .badge[data-badge-type="composer" i],
+    #mpTbl tbody tr td:nth-child(13) .badge[data-badge-type="compser" i],
+    #mpTbl tbody tr td:nth-child(13) .badge-artist,
+    #mpTbl tbody tr td:nth-child(13) .badge-composer,
+    #mpTbl tbody tr td:nth-child(13) .badge-compser {
+      display: none !important;
+    }
 </style>
 </head>
 <body>
@@ -115,7 +289,7 @@ __EXTERNAL_CSS__
       <div class="max-fetch-hint">__LBL_MAX_FETCH__: __MAX_SAFE_ROWS_FORMATTED__</div>
     </div>
     <div class="card is-hidden-temp" id="card-TOTAL" data-temp-hidden="true">
-      <div class="k"><span>__LBL_TOTAL__</span></div>
+      <div class="k"><span>__LBL_TOTAL__</span><button type="button" class="total-toggle-pill" id="toggleTotalCardBtn">TOTAL:OFF</button></div>
       <div class="starter-num-row">
         <span class="starter-num-main" id="totalCountVal">__TOTAL_FORMATTED__</span>
       </div>
@@ -172,7 +346,7 @@ __KIND_OPTIONS_HTML__    </select>
     <span class="select-count-pill" id="badgeSelectCount">__TOTAL__</span>
   </div>
   <div class="select-cluster query-search-cluster">
-    <input type="search" id="querySearchInput" placeholder="Query (filename / badge / artist / composer)" autocomplete="off" aria-label="Query text search" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;min-width:220px;">
+    <input type="search" id="querySearchInput" placeholder="Query (filename / badge / stage / artist)" autocomplete="off" aria-label="Query text search" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;min-width:240px;">
   </div>
 
   <button type="button" class="clear-query-btn" id="clearFilterBtn">__LBL_CLEAR_FILTER__</button>
@@ -224,7 +398,7 @@ __KIND_OPTIONS_HTML__    </select>
       <th>__COL_MODIFIED__</th>
       <th>__COL_CREATED__</th>
       <th>__COL_MODIFIED__</th>
-      <th class="dash-only">__COL_TYPE_FORMAT__</th>
+      <th class="dash-only col-type-format">__COL_TYPE_FORMAT__</th>
       <th class="dash-only">__COL_BADGES__</th>
       <th class="dash-only">__COL_FILE_SIZE__</th>
       <th class="dash-only">__COL_DURATION__</th>
@@ -308,6 +482,7 @@ __PREVIEW_BOX_HTML__
 
 <script>
 (function () {
+  var LANG_FILE_PREFIX = ".lang.json";
   var MAX_SAFE_ROWS = __JS_MAX_SAFE_ROWS__;
   var HOVER_DELAY_MS = __JS_HOVER_DELAY_MS__;
   var OUT_PREFIX = __JS_PREFIX_LITERAL__;
@@ -335,12 +510,128 @@ __PREVIEW_BOX_HTML__
   var SUB_HDR_ROW = __JS_SUB_HEADER_ROW__;
   var LIFE_STAGE_REGEX_MAP = __JS_LIFE_STAGE_REGEX_MAP__;
 
+  function safeParseJsonToken(val, fallback) {
+    if (Array.isArray(val) || (val && typeof val === "object")) return val;
+    if (typeof val === "number") return isNaN(val) ? fallback : val;
+    if (typeof val !== "string") return fallback;
+    var s = val.trim();
+    if (!s || s.indexOf("__") === 0) return fallback;
+    try { return JSON.parse(s); } catch (e) { return fallback; }
+  }
+
+  AGE_TOP5_DATA = safeParseJsonToken(AGE_TOP5_DATA, []);
+  USER_BIRTH_YEAR_DATA = safeParseJsonToken(USER_BIRTH_YEAR_DATA, null);
+  LIFE_STAGE_REGEX_MAP = safeParseJsonToken(LIFE_STAGE_REGEX_MAP, {});
+  if (typeof USER_BIRTH_YEAR_DATA === "string" && /^\d{4}$/.test(USER_BIRTH_YEAR_DATA.trim())) {
+    USER_BIRTH_YEAR_DATA = parseInt(USER_BIRTH_YEAR_DATA.trim(), 10);
+  }
+
+  function resolveLangFileName(langCode) {
+    var code = String(langCode || document.documentElement.getAttribute("lang") || "en")
+      .trim()
+      .toLowerCase()
+      .replace(/-/g, "_");
+    return code + LANG_FILE_PREFIX;
+  }
+
+  var LANG_PRIORITY_35 = [
+    "en", "zh_cn", "zh_tw", "hi", "es",
+    "fr", "ar", "bn", "pt", "id",
+    "ur", "ru", "de", "ja", "pcm",
+    "mr", "vi", "te", "sw", "tr",
+    "pnb", "tl", "ta", "yue", "fa",
+    "ko", "am", "th", "jv", "it",
+    "gu", "kn", "yo", "pl", "ml"
+  ];
+
+  var DEFAULT_EN_LANG_REGEX = {
+    pre_birth: "(?:pre[-_]?birth|prenatal|fetus|fetal|womb|utero|unborn|gestation|maternity|embryo|conception)",
+    newborn: "(?:newborn|neonatal|neonate|infant|baby|babies|0\\s*(?:yo|yrs?|years?))",
+    toddler: "(?:toddler|toddlers|preschool|preschooler|kindergarten|nursery|1[-–~〜]?5\\s*(?:yo|yrs?|years?)|kids)",
+    elementary: "(?:elementary|primary|grade[-_\\s]?school|js|ec|6[-–~〜]?11\\s*(?:yo|yrs?|years?))",
+    middle_school: "(?:middle[-_]?school|junior[-_]?high|jhs|jc|dc|12[-–~〜]?14\\s*(?:yo|yrs?|years?))",
+    college: "(?:college|university|campus|student|undergrad|grad|alumni|adult|young[-_]?adult|high[-_]?school|jk|dk|1[5-9]|[2-9]\\d\\s*(?:yo|yrs?|years?))"
+  };
+
+  function selectPriorityLangDict(mapObj) {
+    if (!mapObj || typeof mapObj !== "object") return null;
+    if (mapObj.pre_birth || mapObj.newborn || mapObj.toddler || mapObj.elementary || mapObj.middle_school || mapObj.college) {
+      return mapObj;
+    }
+    var docLang = String(document.documentElement.getAttribute("lang") || "")
+      .trim()
+      .toLowerCase()
+      .replace(/-/g, "_");
+    if (docLang && mapObj[docLang] && typeof mapObj[docLang] === "object") {
+      return mapObj[docLang];
+    }
+    for (var p = 0; p < LANG_PRIORITY_35.length; p++) {
+      var code = LANG_PRIORITY_35[p];
+      if (mapObj[code] && typeof mapObj[code] === "object") {
+        return mapObj[code];
+      }
+    }
+    return null;
+  }
+
+  function buildCombinedStageRegexMap() {
+    var stages = ["pre_birth", "newborn", "toddler", "elementary", "middle_school", "college"];
+    var selectedLangDict = selectPriorityLangDict(LIFE_STAGE_REGEX_MAP);
+    var out = Object.create(null);
+
+    function normalizeLangStagePattern(rawVal) {
+      if (!rawVal) return "";
+      if (Array.isArray(rawVal)) {
+        var escaped = [];
+        for (var i = 0; i < rawVal.length; i++) {
+          var item = String(rawVal[i] == null ? "" : rawVal[i]).trim();
+          if (item) escaped.push(item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        }
+        return escaped.join("|");
+      }
+      if (typeof rawVal === "object") {
+        var parts = [];
+        if (typeof rawVal.regex === "string" && rawVal.regex.trim()) parts.push(rawVal.regex.trim());
+        if (Array.isArray(rawVal.keywords)) {
+          var kwPat = normalizeLangStagePattern(rawVal.keywords);
+          if (kwPat) parts.push(kwPat);
+        }
+        if (typeof rawVal.label === "string" && rawVal.label.trim()) {
+          parts.push(rawVal.label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        }
+        return parts.join("|");
+      }
+      return String(rawVal).trim();
+    }
+
+    for (var s = 0; s < stages.length; s++) {
+      var st = stages[s];
+      var basePat = DEFAULT_EN_LANG_REGEX[st] || "";
+      var langPat = (selectedLangDict && Object.prototype.hasOwnProperty.call(selectedLangDict, st))
+        ? normalizeLangStagePattern(selectedLangDict[st])
+        : "";
+      var combined = basePat;
+      if (langPat) {
+        combined = basePat ? ("(?:" + basePat + "|" + langPat + ")") : langPat;
+      }
+      try {
+        out[st] = new RegExp(combined, "i");
+      } catch (e) {
+        out[st] = new RegExp(basePat, "i");
+      }
+    }
+    return out;
+  }
+
+  var STAGE_REGEX_COMPILED = buildCombinedStageRegexMap();
+
   var THEME_STORAGE_KEY = "chrono_pulse_theme_pref";
   var mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   var connectorTimer = null;
   var bridgeHeartbeatTimer = null;
   var GUIDE_MD_URL = "https://github.com/MidnightTabby/MediaDashboard/blob/main/public/How%20to%20Use%20the%20CHRONO-PULSE%20Apply%20Script.md";
   var scriptLocked = false;
+  var pendingScrollRaf = 0;
 
   function t(key) {
     return (I18N && Object.prototype.hasOwnProperty.call(I18N, key) && I18N[key]) ? I18N[key] : key;
@@ -352,6 +643,109 @@ __PREVIEW_BOX_HTML__
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function getScrollingEl() {
+    return document.scrollingElement || document.documentElement || document.body;
+  }
+
+  function getDocScrollLeft() {
+    var se = getScrollingEl();
+    if (se && typeof se.scrollLeft === "number") return se.scrollLeft;
+    return window.pageXOffset || 0;
+  }
+
+  function setDocScrollLeft(val) {
+    var clamped = Math.max(0, Math.round(Number(val) || 0));
+    var se = getScrollingEl();
+    if (se) se.scrollLeft = clamped;
+    window.scrollTo(clamped, window.pageYOffset || 0);
+  }
+
+  function getStickyHeaderWidth(tbl) {
+    if (!tbl || !tbl.tHead) return 0;
+    var stickies = tbl.tHead.querySelectorAll("tr.hdr-sub th.sticky-col");
+    var total = 0;
+    for (var i = 0; i < stickies.length; i++) {
+      var r = stickies[i].getBoundingClientRect();
+      total += (r && r.width) ? r.width : (stickies[i].offsetWidth || 0);
+    }
+    return total;
+  }
+
+  function getModeScrollTarget(tbl, mode) {
+    if (!tbl || !tbl.tHead) return null;
+    if (mode === "sync") {
+      return (
+        tbl.tHead.querySelector("tr.hdr-top th.grp-accent-red") ||
+        tbl.tHead.querySelector("tr.hdr-sub th:not(.sticky-col)")
+      );
+    }
+    return (
+      tbl.tHead.querySelector("tr.hdr-sub th.col-type-format") ||
+      tbl.tHead.querySelector("tr.hdr-top th.grp-accent-blue")
+    );
+  }
+
+  function computeTargetDocScrollLeft(tbl, targetEl) {
+    if (!tbl || !targetEl) return 0;
+    var stickyW = getStickyHeaderWidth(tbl);
+    var rect = targetEl.getBoundingClientRect();
+    var targetDocLeft = rect.left + getDocScrollLeft();
+    var desired = targetDocLeft - stickyW;
+    var se = getScrollingEl();
+    var maxScroll = se ? Math.max(0, se.scrollWidth - se.clientWidth) : Math.max(0, desired);
+    return Math.max(0, Math.min(maxScroll, Math.round(desired)));
+  }
+
+  function computeDashboardScrollLeft(wrap, tbl) {
+    var target = getModeScrollTarget(tbl, "dashboard");
+    return computeTargetDocScrollLeft(tbl, target);
+  }
+
+  function scrollTableForViewMode(mode) {
+    var tbl = document.getElementById("mpTbl");
+    if (!tbl || !tbl.tHead) return;
+
+    var normalized = (String(mode || "").toLowerCase() === "sync") ? "sync" : "dashboard";
+
+    if (pendingScrollRaf) {
+      cancelAnimationFrame(pendingScrollRaf);
+      pendingScrollRaf = 0;
+    }
+
+    var target = getModeScrollTarget(tbl, normalized);
+    if (!target) {
+      setDocScrollLeft(0);
+      return;
+    }
+
+    setDocScrollLeft(computeTargetDocScrollLeft(tbl, target));
+
+    pendingScrollRaf = requestAnimationFrame(function () {
+      pendingScrollRaf = 0;
+      var curMode = (document.documentElement.getAttribute("data-view-mode") || "dashboard").toLowerCase();
+      if (curMode !== normalized) return;
+      var tEl = document.getElementById("mpTbl");
+      var nextTarget = getModeScrollTarget(tEl, normalized);
+      if (nextTarget) {
+        setDocScrollLeft(computeTargetDocScrollLeft(tEl, nextTarget));
+      }
+    });
+  }
+
+  function applyViewMode(mode) {
+    var v = (String(mode || "").toLowerCase() === "sync") ? "sync" : "dashboard";
+    document.documentElement.setAttribute("data-view-mode", v);
+
+    var btns = document.querySelectorAll("#viewModeSwitch [data-view-mode]");
+    for (var i = 0; i < btns.length; i++) {
+      var bMode = (btns[i].getAttribute("data-view-mode") || "").toLowerCase();
+      btns[i].classList.toggle("active", bMode === v);
+      btns[i].setAttribute("aria-pressed", bMode === v ? "true" : "false");
+    }
+
+    scrollTableForViewMode(v);
   }
 
   function normalizeText(v) {
@@ -393,11 +787,15 @@ __PREVIEW_BOX_HTML__
   }
 
   function decodeUtf8Base64(b64) {
-    if (!b64) return "";
-    var bin = atob(b64);
-    var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new TextDecoder("utf-8").decode(bytes);
+    if (!b64 || b64.indexOf("__JS_") === 0) return "";
+    try {
+      var bin = atob(b64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder("utf-8").decode(bytes);
+    } catch (e) {
+      return "";
+    }
   }
 
   function downloadText(filename, content, mime) {
@@ -538,8 +936,8 @@ __PREVIEW_BOX_HTML__
   }
 
   function syncChartModeUi() {
-    var cur = document.documentElement.getAttribute("data-chart-mode") || "relics";
-    var cssMode = (cur === "chart" || cur === "time") ? "chart" : "relics";
+    var cur = document.documentElement.getAttribute("data-chart-mode") || "chart";
+    var cssMode = (cur === "relics") ? "relics" : "chart";
     document.documentElement.setAttribute("data-chart-mode", cssMode);
     var btn = document.getElementById("chartSwBtn");
     if (btn) {
@@ -573,7 +971,19 @@ __PREVIEW_BOX_HTML__
   try {
     if (RAW_HELPER_JSON_TEXT) {
       var parsed = JSON.parse(RAW_HELPER_JSON_TEXT);
-      rawItems = Array.isArray(parsed) ? parsed : [parsed];
+      if (Array.isArray(parsed)) {
+        rawItems = parsed;
+      } else if (parsed && typeof parsed === "object") {
+        if (Array.isArray(parsed.items)) rawItems = parsed.items;
+        else if (Array.isArray(parsed.rows)) rawItems = parsed.rows;
+        else rawItems = [parsed];
+        if (typeof USER_BIRTH_YEAR_DATA !== "number" && parsed.birth_year) {
+          USER_BIRTH_YEAR_DATA = Number(parsed.birth_year);
+        }
+        if ((!Array.isArray(AGE_TOP5_DATA) || !AGE_TOP5_DATA.length) && Array.isArray(parsed.age_top5)) {
+          AGE_TOP5_DATA = parsed.age_top5;
+        }
+      }
     }
   } catch (e) {
     rawItems = [];
@@ -588,6 +998,7 @@ __PREVIEW_BOX_HTML__
       var full = pickFirstNonEmpty([r.full_name, r.path, fn]);
       if (full && !map[full]) map[full] = r;
       if (fn && !map[fn]) map[fn] = r;
+      if (fn && !map[fn.toLowerCase()]) map[fn.toLowerCase()] = r;
     }
     return map;
   })();
@@ -606,6 +1017,7 @@ __PREVIEW_BOX_HTML__
     var fn = (cells && cells[0]) ? normalizeText(cells[0]) : "";
     if (fp && META_BY_KEY[fp]) return META_BY_KEY[fp];
     if (fn && META_BY_KEY[fn]) return META_BY_KEY[fn];
+    if (fn && META_BY_KEY[fn.toLowerCase()]) return META_BY_KEY[fn.toLowerCase()];
     return null;
   }
 
@@ -619,6 +1031,24 @@ __PREVIEW_BOX_HTML__
   var activeBadge = "";
   var activeQuery = "";
   var currentMatchedTrs = allTrs.slice();
+
+  function inferBirthYearFallback() {
+    if (typeof USER_BIRTH_YEAR_DATA === "number" && !isNaN(USER_BIRTH_YEAR_DATA)) {
+      return USER_BIRTH_YEAR_DATA;
+    }
+    if (Array.isArray(AGE_TOP5_DATA)) {
+      for (var i = 0; i < AGE_TOP5_DATA.length; i++) {
+        var it = AGE_TOP5_DATA[i];
+        if (it && it.rel_year != null && it.age_approx != null) {
+          var by = Number(it.rel_year) - Number(it.age_approx);
+          if (!isNaN(by) && by > 1900 && by < 2030) return by;
+        }
+      }
+    }
+    return null;
+  }
+
+  var EFFECTIVE_BIRTH_YEAR = inferBirthYearFallback();
 
   function getRowYear(tr) {
     var tds = tr ? tr.querySelectorAll("td") : null;
@@ -644,18 +1074,10 @@ __PREVIEW_BOX_HTML__
     var badges = tr.querySelectorAll("td:nth-child(13) .badge");
     for (var j = 0; j < badges.length; j++) {
       var code = (badges[j].textContent || "").trim();
-      if (!code || code === "dup" || /^(video|image|audio|document|file)(\s*\/.*)?$/i.test(code)) continue;
+      if (!code || code === "dup" || code === "age" || badges[j].classList.contains("badge-age") || /^(video|image|audio|document|file)(\s*\/.*)?$/i.test(code)) continue;
       if (out.indexOf(code) === -1) out.push(code);
     }
     return out;
-  }
-
-  function normalizeBadgeKeyForSummary(code) {
-    var s = String(code || "").trim();
-    if (!s) return "";
-    // Remove numeric age index prefix (e.g. "19: COLLEGE" -> "COLLEGE", "-1: PRE BIRTH" -> "PRE BIRTH")
-    var stripped = s.replace(/^-?\d+\s*:\s*/, "").trim();
-    return stripped || s;
   }
 
   function populateBadgeSelect() {
@@ -687,67 +1109,47 @@ __PREVIEW_BOX_HTML__
     }
   }
 
-  function buildYearAgeMetaMap(yearEntries) {
-    var map = Object.create(null);
-    if (typeof USER_BIRTH_YEAR_DATA !== "number" || isNaN(USER_BIRTH_YEAR_DATA)) return map;
-    var stageLabels = {
-      pre_birth: "Pre-birth",
-      newborn: "Newborn",
-      toddler: "Toddler",
-      elementary: "Elementary",
-      middle_school: "Middle school",
-      college: "College"
-    };
-    for (var i = 0; i < yearEntries.length; i++) {
-      var yrStr = String(yearEntries[i][0] || "");
-      if (!/^\d{4}$/.test(yrStr)) continue;
-      var yr = parseInt(yrStr, 10);
-      var age = yr - USER_BIRTH_YEAR_DATA;
-      var stage = "";
-      if (age < 0) stage = "pre_birth";
-      else if (age === 0) stage = "newborn";
-      else if (age <= 5) stage = "toddler";
-      else if (age <= 11) stage = "elementary";
-      else if (age <= 14) stage = "middle_school";
-      else stage = "college";
-      var regex = (LIFE_STAGE_REGEX_MAP && LIFE_STAGE_REGEX_MAP[stage]) ? LIFE_STAGE_REGEX_MAP[stage] : "";
-      var label = (I18N && I18N["LIFE_STAGE_" + stage.toUpperCase()]) || stageLabels[stage] || stage;
-      var agePad = String(Math.max(0, age)).padStart(2, "0");
-      map[yrStr] = {
-        rel_year: yr,
-        age_approx: age,
-        age_pad: agePad,
-        life_stage: stage,
-        label: label,
-        regex: regex
-      };
-    }
-    return map;
+  function getStageKeyForYear(yrStr) {
+    if (!/^\d{4}$/.test(yrStr)) return "";
+    if (typeof EFFECTIVE_BIRTH_YEAR !== "number" || isNaN(EFFECTIVE_BIRTH_YEAR)) return "";
+    var age = parseInt(yrStr, 10) - EFFECTIVE_BIRTH_YEAR;
+    if (age < 0) return "pre_birth";
+    if (age === 0) return "newborn";
+    if (age <= 5) return "toddler";
+    if (age <= 11) return "elementary";
+    if (age <= 14) return "middle_school";
+    return "college";
   }
 
-  function buildRelicMetaMap() {
-    var map = Object.create(null);
-    if (!Array.isArray(AGE_TOP5_DATA)) return map;
-    for (var i = 0; i < AGE_TOP5_DATA.length; i++) {
-      var item = AGE_TOP5_DATA[i];
-      if (item && item.key) map[String(item.key)] = item;
+  function formatAgeCohortLabel(ageNum, stageKey) {
+    var stageLabels = {
+      pre_birth: "PRE-BIRTH",
+      newborn: "NEWBORN",
+      toddler: "TODDLER",
+      elementary: "ELEMENTARY",
+      middle_school: "MIDDLE SCHOOL",
+      college: "COLLEGE"
+    };
+    var stText = stageLabels[stageKey] || String(stageKey || "").replace(/[_-]+/g, " ").toUpperCase();
+    if (typeof ageNum === "number" && !isNaN(ageNum) && stText) {
+      return ageNum + ": " + stText;
     }
-    return map;
+    return stText;
   }
 
   function formatHelperAgeMeta(item) {
     if (!item || typeof item !== "object") return "";
-    const rawAge = (item.age_approx !== undefined && item.age_approx !== null && item.age_approx !== "")
+    var rawAge = (item.age_approx !== undefined && item.age_approx !== null && item.age_approx !== "")
       ? Number(item.age_approx)
       : null;
-    const stage = String(item.life_stage || "")
+    var stage = String(item.life_stage || "")
       .replace(/[_-]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .toUpperCase();
 
     if (rawAge !== null && !Number.isNaN(rawAge) && stage) {
-      return `${rawAge}: ${stage}`;
+      return rawAge + ": " + stage;
     }
     if (rawAge !== null && !Number.isNaN(rawAge)) {
       return String(rawAge);
@@ -755,42 +1157,93 @@ __PREVIEW_BOX_HTML__
     return stage || String(item.age_label || "");
   }
 
-  function formatAgeMetaLabel(ageObj) {
-    if (!ageObj) return "";
-    if (typeof ageObj === "string") return ageObj;
-    var yr = ageObj.rel_year != null ? ageObj.rel_year : (ageObj.year != null ? ageObj.year : "");
-    var age = ageObj.age_approx != null ? ageObj.age_approx : (ageObj.age != null ? ageObj.age : "");
-    var stageLabel = String(ageObj.label || "").trim();
-    if (!stageLabel) {
-      var stageRaw = String(ageObj.life_stage || ageObj.stage || "").trim();
-      stageLabel = stageRaw ? (stageRaw.charAt(0).toUpperCase() + stageRaw.slice(1).replace(/_/g, " ")) : "";
+  function buildYearAgeMetaMap(yearEntries, matchedTrs) {
+    var map = Object.create(null);
+
+    if (Array.isArray(AGE_TOP5_DATA)) {
+      for (var a = 0; a < AGE_TOP5_DATA.length; a++) {
+        var item = AGE_TOP5_DATA[a];
+        if (!item) continue;
+        var k = String(item.key || item.rel_year || "");
+        if (!k) continue;
+        var lbl = formatHelperAgeMeta(item);
+        if (lbl) {
+          map[k] = {
+            rel_year: item.rel_year,
+            age_approx: item.age_approx,
+            life_stage: item.life_stage || "",
+            label: lbl
+          };
+        }
+      }
     }
-    var head = (yr !== "" && age !== "") ? (yr + " (" + age + ")") : (yr !== "" ? String(yr) : "");
-    return (head + (stageLabel ? " " + stageLabel : "")).trim();
+
+    if (Array.isArray(matchedTrs)) {
+      for (var r = 0; r < matchedTrs.length; r++) {
+        var tr = matchedTrs[r];
+        var yr = getRowYear(tr);
+        if (!yr || yr === "n/a" || map[yr]) continue;
+        var ageBadge = tr.querySelector("td:nth-child(13) .badge-age");
+        if (ageBadge) {
+          var bTxt = (ageBadge.textContent || "").trim();
+          if (bTxt) {
+            map[yr] = { rel_year: parseInt(yr, 10), age_approx: null, life_stage: "", label: bTxt.toUpperCase() };
+          }
+        }
+      }
+    }
+
+    for (var i = 0; i < yearEntries.length; i++) {
+      var yrStr = String(yearEntries[i][0] || "");
+      if (!/^\d{4}$/.test(yrStr)) continue;
+      if (map[yrStr] && map[yrStr].label) continue;
+      var yrNum = parseInt(yrStr, 10);
+      var hasBirth = (typeof EFFECTIVE_BIRTH_YEAR === "number" && !isNaN(EFFECTIVE_BIRTH_YEAR));
+      var age = hasBirth ? (yrNum - EFFECTIVE_BIRTH_YEAR) : null;
+      var stage = hasBirth ? getStageKeyForYear(yrStr) : "college";
+      var label = formatAgeCohortLabel(age, stage);
+      if (label) {
+        map[yrStr] = {
+          rel_year: yrNum,
+          age_approx: age,
+          life_stage: stage,
+          label: label
+        };
+      }
+    }
+    return map;
   }
 
-  function formatAgeKindMeta(metaObj) {
-    if (!metaObj || typeof metaObj !== "object") return "";
-    var badgeSummary = normalizeText(metaObj.badge_summary);
-    if (badgeSummary) return badgeSummary;
-    var rawAge = (metaObj.age_approx != null && metaObj.age_approx !== "")
-      ? Number(metaObj.age_approx)
-      : NaN;
-    var agePart = !isNaN(rawAge) ? (rawAge + "歳") : "";
+  function syncTop5TrackEndAlignment() {
+    var listIds = ["relicsBarList", "timeBarList"];
+    var maxStatWidth = 0;
+    var allStats = [];
 
-    var stageRaw = String(
-      metaObj.label || metaObj.life_stage || metaObj.stage || ""
-    ).replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+    for (var l = 0; l < listIds.length; l++) {
+      var host = document.getElementById(listIds[l]);
+      if (!host) continue;
+      var stats = host.querySelectorAll(".top5-bar-stat");
+      for (var s = 0; s < stats.length; s++) {
+        stats[s].style.minWidth = "";
+        stats[s].style.width = "";
+        var w = stats[s].getBoundingClientRect().width;
+        if (w > maxStatWidth) maxStatWidth = w;
+        allStats.push(stats[s]);
+      }
+    }
 
-    var ageLabelFallback = normalizeText(metaObj.age_label);
-    if (!agePart && !stageRaw) return ageLabelFallback;
-
-    if (agePart && stageRaw) return agePart + " / " + stageRaw;
-    if (agePart) return agePart;
-    return stageRaw;
+    if (maxStatWidth > 0) {
+      var px = Math.ceil(maxStatWidth) + "px";
+      for (var i = 0; i < allStats.length; i++) {
+        allStats[i].style.flex = "0 0 " + px;
+        allStats[i].style.width = px;
+        allStats[i].style.minWidth = px;
+        allStats[i].style.textAlign = "right";
+      }
+    }
   }
 
-  function renderBarList(containerId, entries, onClickEntry, metaByKey, isChart, totalCount) {
+  function renderBarList(containerId, entries, onClickEntry, metaByKey, isChart, totalCount, showInlineStage) {
     var el = document.getElementById(containerId);
     if (!el) return;
     el.innerHTML = "";
@@ -807,37 +1260,50 @@ __PREVIEW_BOX_HTML__
       var pct = Math.max(4, Math.round((cnt / maxVal) * 100));
       var ratioTxt = ((cnt / denom) * 100).toFixed(2) + "%";
       var metaObj = (metaByKey && metaByKey[label]) ? metaByKey[label] : null;
-      var metaTxt = formatAgeKindMeta(metaObj);
+      var stageText = (showInlineStage && metaObj && metaObj.label) ? metaObj.label : "";
 
       var row = document.createElement("div");
       row.className = "top5-bar-row";
       row.style.cursor = "pointer";
+
+      var badgeText = showInlineStage ? (stageText || "—") : label;
+      var badgeCls = "top5-stage-badge" + (showInlineStage ? (stageText ? "" : " is-empty") : " badge-kind");
+      var badgeTitle = showInlineStage ? stageText : label;
+      var stageHtml =
+        "<span class='" + badgeCls + "' title='" + escHtml(badgeTitle) + "' aria-hidden='" + (showInlineStage && !stageText ? "true" : "false") + "'>" + escHtml(badgeText) + "</span>";
+
       row.innerHTML =
         "<span class='top5-bar-label-left'></span>" +
+        stageHtml +
         "<span class='top5-bar-track'><span class='" + fillCls + "' style='width:" + pct + "%'></span></span>" +
         "<span class='top5-bar-stat'>" +
           "<span class='top5-bar-val'>" + cnt.toLocaleString() + "</span>" +
           "<span class='top5-bar-pct'>(" + escHtml(ratioTxt) + ")</span>" +
-          "<em class='top5-age-label'></em>" +
-        "</span>" +
-        "<span class='top5-meta'></span>";
+        "</span>";
+
       var lblEl = row.querySelector(".top5-bar-label-left");
-      lblEl.textContent = label;
-      lblEl.title = label;
+      if (showInlineStage) {
+        lblEl.textContent = label;
+      } else {
+        lblEl.textContent = "";
+        lblEl.setAttribute("aria-hidden", "true");
+      }
+      lblEl.title = (stageText ? (label + " · " + stageText) : label);
+      lblEl.style.flex = "0 0 54px";
+      lblEl.style.width = "54px";
+      lblEl.style.maxWidth = "54px";
 
-      var ageEl = row.querySelector(".top5-age-label");
-      var ageLabelText = metaObj ? normalizeText(metaObj.age_label) : "";
-      if (ageEl && ageLabelText) {
-        ageEl.textContent = ageLabelText;
+      var trackEl = row.querySelector(".top5-bar-track");
+      if (trackEl) {
+        trackEl.style.flex = "1 1 0";
+        trackEl.style.minWidth = "0";
+        trackEl.style.width = "auto";
       }
 
-      var metaEl = row.querySelector(".top5-meta");
-      metaEl.textContent = metaTxt;
-      if (!metaEl.textContent && ageLabelText) {
-        metaEl.textContent = ageLabelText;
-      }
-      if (metaTxt || ageLabelText) {
-        metaEl.title = formatAgeMetaLabel(metaObj) || metaTxt || ageLabelText;
+      var statEl = row.querySelector(".top5-bar-stat");
+      if (statEl) {
+        statEl.style.flex = "0 0 auto";
+        statEl.style.whiteSpace = "nowrap";
       }
 
       (function (lbl) {
@@ -847,6 +1313,7 @@ __PREVIEW_BOX_HTML__
       })(label);
       el.appendChild(row);
     }
+    requestAnimationFrame(syncTop5TrackEndAlignment);
   }
 
   function updateScriptButtonState() {
@@ -872,10 +1339,12 @@ __PREVIEW_BOX_HTML__
     if (shownEl) shownEl.textContent = shown.toLocaleString();
     if (subEl) subEl.textContent = "/ " + matchedCount.toLocaleString();
 
-    var limitReached = (shown >= MAX_SAFE_ROWS) || (allTrs.length >= MAX_SAFE_ROWS && shown >= MAX_SAFE_ROWS);
-    var pct = matchedCount > 0 ? Math.min(100, Math.round((shown / matchedCount) * 100)) : 0;
+    var maxCap = (typeof MAX_SAFE_ROWS === "number" && MAX_SAFE_ROWS > 0) ? MAX_SAFE_ROWS : matchedCount;
+    var progressDenom = matchedCount > 0 ? Math.min(maxCap, matchedCount) : 0;
+    var limitReached = (shown >= maxCap) || (allTrs.length >= maxCap && shown >= maxCap);
+    var pct = progressDenom > 0 ? Math.min(100, (shown / progressDenom) * 100) : 0;
     if (shownCard) {
-      shownCard.style.setProperty("--fill-pct", pct + "%");
+      shownCard.style.setProperty("--fill-pct", pct.toFixed(2) + "%");
       shownCard.classList.toggle("is-limit-reached", limitReached);
       shownCard.setAttribute("aria-disabled", limitReached ? "true" : "false");
     }
@@ -890,42 +1359,13 @@ __PREVIEW_BOX_HTML__
     if (limitBox && limitTxt) {
       if (limitReached) {
         limitTxt.textContent = t("LIMIT_BOX_MSG")
-          .replace(/\{LIMIT\}/g, MAX_SAFE_ROWS.toLocaleString())
+          .replace(/\{LIMIT\}/g, maxCap.toLocaleString())
           .replace(/\{TOTAL\}/g, allTrs.length.toLocaleString());
         limitBox.classList.add("show");
       } else {
         limitBox.classList.remove("show");
       }
     }
-  }
-
-  function buildTopBadgeSummaryByKey(matchedTrs, keyFn) {
-    var countsByKey = Object.create(null);
-    for (var i = 0; i < matchedTrs.length; i++) {
-      var tr = matchedTrs[i];
-      var key = keyFn(tr);
-      if (!key) continue;
-      if (!countsByKey[key]) countsByKey[key] = Object.create(null);
-      var badges = getRowVisibleBadges(tr);
-      var seenForRow = Object.create(null);
-      for (var j = 0; j < badges.length; j++) {
-        var b = normalizeBadgeKeyForSummary(badges[j]);
-        if (!b || seenForRow[b]) continue;
-        seenForRow[b] = true;
-        countsByKey[key][b] = (countsByKey[key][b] || 0) + 1;
-      }
-    }
-    var summaryByKey = Object.create(null);
-    var keys = Object.keys(countsByKey);
-    for (var k = 0; k < keys.length; k++) {
-      var keyName = keys[k];
-      var map = countsByKey[keyName];
-      var topBadge = Object.keys(map)
-        .map(function (bKey) { return [bKey, map[bKey]]; })
-        .sort(function (a, b) { return b[1] - a[1]; })[0];
-      summaryByKey[keyName] = topBadge ? topBadge[0] : "";
-    }
-    return summaryByKey;
   }
 
   function updateSummaryPane(matchedTrs) {
@@ -950,36 +1390,7 @@ __PREVIEW_BOX_HTML__
       .sort(function (a, b) { return b[1] - a[1]; })
       .slice(0, 5);
 
-    var relicMeta = buildRelicMetaMap();
-    var typeBadgeSummary = buildTopBadgeSummaryByKey(matchedTrs, getRowTypeFmt);
-    for (var tIdx = 0; tIdx < top5Types.length; tIdx++) {
-      var tKey = top5Types[tIdx][0];
-      var prevRel = relicMeta[tKey] || {};
-      relicMeta[tKey] = {
-        key: prevRel.key || tKey,
-        age_approx: prevRel.age_approx,
-        life_stage: prevRel.life_stage,
-        label: prevRel.label,
-        age_label: prevRel.age_label,
-        badge_summary: typeBadgeSummary[tKey] || ""
-      };
-    }
-
-    var yearMeta = buildYearAgeMetaMap(topYears);
-    var yearBadgeSummary = buildTopBadgeSummaryByKey(matchedTrs, getRowYear);
-    for (var yIdx = 0; yIdx < topYears.length; yIdx++) {
-      var yKey = topYears[yIdx][0];
-      var prevYr = yearMeta[yKey] || {};
-      yearMeta[yKey] = {
-        rel_year: prevYr.rel_year,
-        age_approx: prevYr.age_approx,
-        age_pad: prevYr.age_pad,
-        life_stage: prevYr.life_stage,
-        label: prevYr.label,
-        regex: prevYr.regex,
-        badge_summary: yearBadgeSummary[yKey] || ""
-      };
-    }
+    var yearMeta = buildYearAgeMetaMap(topYears, matchedTrs);
 
     var qInput = document.getElementById("querySearchInput");
     var tagText = (activeSync || activeKind || activeFlag || activeBadge || (qInput && qInput.value.trim()))
@@ -991,7 +1402,9 @@ __PREVIEW_BOX_HTML__
     if (rTag) rTag.textContent = tagText;
     if (tTag) tTag.textContent = tagText;
 
+    var denomCount = matchedTrs.length;
     var kindSel = document.getElementById("kindSelect");
+
     renderBarList("relicsBarList", top5Types, function (label) {
       var kindPart = label.split("/")[0];
       if (kindSel) {
@@ -1008,9 +1421,8 @@ __PREVIEW_BOX_HTML__
       }
       extraLoaded = 0;
       renderRows();
-    }, relicMeta, false);
+    }, null, false, denomCount, false);
 
-    var denomCount = matchedTrs.length;
     renderBarList("timeBarList", topYears, function (yr) {
       if (!qInput) return;
       var nextQ = (yr === "n/a") ? "" : yr;
@@ -1018,7 +1430,7 @@ __PREVIEW_BOX_HTML__
       qInput.value = nextQ;
       extraLoaded = 0;
       renderRows();
-    }, yearMeta, true, denomCount);
+    }, yearMeta, true, denomCount, true);
 
     var matchCntStr = matchedTrs.length.toLocaleString();
     var pills = ["syncSelectCount", "kindSelectCount", "flagSelectCount", "badgeSelectCount"];
@@ -1027,6 +1439,71 @@ __PREVIEW_BOX_HTML__
       if (pe) pe.textContent = matchCntStr;
     }
   }
+
+  function getRowYearFromText(textLower) {
+    var m = textLower.match(/\b(19\d\d|20\d\d)\b/);
+    return m ? m[1] : "";
+  }
+
+  function queryMatchesStageRegex(queryLower, textLower) {
+      var q = String(queryLower || "").trim().toLowerCase();
+      if (!q) return false;
+
+      var stageKeys = ["pre_birth", "newborn", "toddler", "elementary", "middle_school", "college"];
+      var selectedLangDict = selectPriorityLangDict(LIFE_STAGE_REGEX_MAP);
+
+      function queryMatchesStage(key) {
+        var re = STAGE_REGEX_COMPILED[key];
+        if (re && re.test(q)) return true;
+
+        var normalizedKey = key.replace(/_/g, " ");
+        if (key.indexOf(q) === 0 || normalizedKey.indexOf(q) === 0) return true;
+
+        if (selectedLangDict && Object.prototype.hasOwnProperty.call(selectedLangDict, key)) {
+          var rawEntry = selectedLangDict[key];
+          if (typeof rawEntry === "string" && rawEntry.trim()) {
+            try {
+              if (new RegExp("^(?:" + rawEntry.trim() + ")$", "i").test(q)) return true;
+            } catch (e) {
+              if (rawEntry.toLowerCase().indexOf(q) !== -1) return true;
+            }
+          } else if (Array.isArray(rawEntry)) {
+            for (var a = 0; a < rawEntry.length; a++) {
+              var kw = String(rawEntry[a] || "").trim().toLowerCase();
+              if (kw && (q === kw || kw.indexOf(q) === 0)) return true;
+            }
+          } else if (rawEntry && typeof rawEntry === "object") {
+            var labelStr = String(rawEntry.label || "").trim().toLowerCase();
+            if (labelStr && (q === labelStr || labelStr.indexOf(q) === 0)) return true;
+          }
+        }
+        return false;
+      }
+
+      function rowMatchesStage(key, re) {
+        if (textLower.indexOf(key) !== -1 || textLower.indexOf(key.replace(/_/g, " ")) !== -1) {
+          return true;
+        }
+        var yr = getRowYearFromText(textLower);
+        if (yr && getStageKeyForYear(yr) === key) return true;
+        if (re) {
+          var m = textLower.match(re);
+          if (m && m[0]) {
+            // 短い略称の誤爆を避けるため、ステージ語・年表記側で一致している場合のみ通す
+            var hit = m[0].toLowerCase();
+            if (hit.length >= 4 || textLower.indexOf(key.replace(/_/g, " ")) !== -1) return true;
+          }
+        }
+        return false;
+      }
+
+      for (var s = 0; s < stageKeys.length; s++) {
+        var key = stageKeys[s];
+        if (!queryMatchesStage(key)) continue;
+        if (rowMatchesStage(key, STAGE_REGEX_COMPILED[key])) return true;
+      }
+      return false;
+    }
 
   function trMatchesFilter(tr) {
     var sync = (tr.getAttribute("data-sync") || "").toUpperCase();
@@ -1040,7 +1517,9 @@ __PREVIEW_BOX_HTML__
     if (activeFlag === "gps" && !hasGps && badgesCsv.indexOf("gps") === -1 && text.indexOf("gps") === -1) return false;
     if (activeFlag === "audio" && kind !== "audio" && badgesCsv.indexOf("audio") === -1 && text.indexOf("audio") === -1) return false;
     if (activeBadge && badgesCsv.indexOf(activeBadge.toLowerCase()) === -1 && text.indexOf(activeBadge.toLowerCase()) === -1) return false;
-    if (activeQuery && text.indexOf(activeQuery) === -1) return false;
+    if (activeQuery) {
+      if (text.indexOf(activeQuery) === -1 && !queryMatchesStageRegex(activeQuery, text)) return false;
+    }
     return true;
   }
 
@@ -1065,6 +1544,7 @@ __PREVIEW_BOX_HTML__
     updateCards(shown, matched.length);
     updateSummaryPane(matched);
     updateScriptButtonState();
+    hideArtistComposerBadgesInUi();
   }
 
   function sendFilteredToGoogleSheet() {
@@ -1429,11 +1909,22 @@ __PREVIEW_BOX_HTML__
     var sync = (tr.getAttribute("data-sync") || "DRIFT").toUpperCase();
     var kind = (tr.getAttribute("data-kind") || "file").toLowerCase();
 
+    var ageMetaText = formatHelperAgeMeta(meta);
+    var ageLabelText = meta ? normalizeText(meta.age_label) : "";
+    var ageSourceText = meta ? normalizeText(meta.age_source) : "";
+    var ageTipText = ageLabelText
+      ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
+      : ageMetaText;
+
     if (chipsEl) {
+      var ageChipHtml = (ageMetaText || ageLabelText)
+        ? "<span class='badge badge-age' title='" + escHtml(ageTipText) + "'>" + escHtml(ageMetaText || ageLabelText) + "</span>"
+        : "";
       chipsEl.innerHTML =
         "<span class='demo-meta-chip'>" + escHtml(t("KIND_PREFIX") + ": " + kind) + "</span>" +
         "<span class='demo-meta-chip'>" + escHtml(t("SIZE_PREFIX") + ": " + (cells[13] || "n/a")) + "</span>" +
-        "<span class='demo-meta-chip'>" + escHtml(t("DURATION_PREFIX") + ": " + (cells[14] || "n/a")) + "</span>";
+        "<span class='demo-meta-chip'>" + escHtml(t("DURATION_PREFIX") + ": " + (cells[14] || "n/a")) + "</span>" +
+        ageChipHtml;
     }
 
     var camDev = getStrPath(meta, ["dashboard", "camera_model"]) || "n/a";
@@ -1499,25 +1990,6 @@ __PREVIEW_BOX_HTML__
     for (var i = 0; i < allTrs.length; i++) allTrs[i].classList.remove("is-selected");
     tr.classList.add("is-selected");
 
-    var ageMetaText = formatHelperAgeMeta(meta);
-    var ageLabelText = meta ? normalizeText(meta.age_label) : "";
-    var ageSourceText = meta ? normalizeText(meta.age_source) : "";
-    var ageTipText = ageLabelText
-      ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
-      : ageMetaText;
-    var chipsEl = document.getElementById("demoSummaryChips");
-    if (chipsEl) {
-      var kind = (tr.getAttribute("data-kind") || "file").toLowerCase();
-      var ageChipHtml = (ageMetaText || ageLabelText)
-        ? "<span class='badge badge-age' title='" + escHtml(ageTipText) + "'>" + escHtml(ageMetaText || ageLabelText) + "</span>"
-        : "";
-      chipsEl.innerHTML =
-        "<span class='demo-meta-chip'>" + escHtml(t("KIND_PREFIX") + ": " + kind) + "</span>" +
-        "<span class='demo-meta-chip'>" + escHtml(t("SIZE_PREFIX") + ": " + (cells[13] || "n/a")) + "</span>" +
-        "<span class='demo-meta-chip'>" + escHtml(t("DURATION_PREFIX") + ": " + (cells[14] || "n/a")) + "</span>" +
-        ageChipHtml;
-    }
-
     var pill = document.getElementById("demoStatusPill");
     if (pill) {
       pill.textContent = sync;
@@ -1552,8 +2024,9 @@ __PREVIEW_BOX_HTML__
     if (drawer) drawer.classList.add("is-open");
     if (backdrop) backdrop.classList.add("is-open");
 
-    syncLaneConnectors();
-    scheduleConnectorSync();
+    var sumBtn = document.getElementById("tabSummaryBtn");
+    var isSumActive = !!(sumBtn && sumBtn.classList.contains("active"));
+    setInspectorTab(isSumActive ? "summary" : "timeline");
   }
 
   function closeInspector() {
@@ -1683,6 +2156,7 @@ __PREVIEW_BOX_HTML__
     window.addEventListener("resize", function () {
       syncLaneConnectors();
       scheduleConnectorSync();
+      scrollTableForViewMode(document.documentElement.getAttribute("data-view-mode"));
     });
 
     var limitBtns = document.querySelectorAll("[data-row-limit]");
@@ -1699,9 +2173,7 @@ __PREVIEW_BOX_HTML__
     var modeBtns = document.querySelectorAll("#viewModeSwitch [data-view-mode]");
     for (var m = 0; m < modeBtns.length; m++) {
       modeBtns[m].addEventListener("click", function () {
-        var modeVal = this.getAttribute("data-view-mode");
-        document.documentElement.setAttribute("data-view-mode", modeVal);
-        for (var n = 0; n < modeBtns.length; n++) modeBtns[n].classList.toggle("active", modeBtns[n] === this);
+        applyViewMode(this.getAttribute("data-view-mode"));
       });
     }
 
@@ -1738,8 +2210,8 @@ __PREVIEW_BOX_HTML__
     if (chartSwBtn) {
       syncChartModeUi();
       chartSwBtn.addEventListener("click", function () {
-        var cur = document.documentElement.getAttribute("data-chart-mode") || "relics";
-        document.documentElement.setAttribute("data-chart-mode", cur === "relics" ? "chart" : "relics");
+        var cur = document.documentElement.getAttribute("data-chart-mode") || "chart";
+        document.documentElement.setAttribute("data-chart-mode", cur === "chart" ? "relics" : "chart");
         syncChartModeUi();
       });
     }
@@ -1801,29 +2273,53 @@ __PREVIEW_BOX_HTML__
   function injectRowAgeBadges() {
     for (var i = 0; i < allTrs.length; i++) {
       var tr = allTrs[i];
-      var badgeTd = tr.querySelector("td:nth-child(13)");
-      if (!badgeTd || badgeTd.querySelector(".badge-age")) continue;
       var cells = getRowCells(tr);
       var meta = getRowMeta(tr, cells);
-      if (!meta) continue;
+      var yr = getRowYear(tr);
+      var stageKey = getStageKeyForYear(yr);
+      var hasBirth = (typeof EFFECTIVE_BIRTH_YEAR === "number" && !isNaN(EFFECTIVE_BIRTH_YEAR));
+      var ageNum = (hasBirth && /^\d{4}$/.test(yr)) ? (parseInt(yr, 10) - EFFECTIVE_BIRTH_YEAR) : null;
+
       var ageMetaText = formatHelperAgeMeta(meta);
-      var ageLabelText = normalizeText(meta.age_label);
-      if (!ageMetaText && !ageLabelText) continue;
-      var ageSourceText = normalizeText(meta.age_source);
-      var tip = ageLabelText
-        ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
-        : ageMetaText;
-      badgeTd.insertAdjacentHTML(
-        "beforeend",
-        " <span class='badge badge-age' title='" + escHtml(tip) + "'>" + escHtml(ageMetaText || ageLabelText) + "</span>"
-      );
+      var ageLabelText = meta ? normalizeText(meta.age_label) : "";
+      var inlineLabel = ageMetaText || ageLabelText || (stageKey ? formatAgeCohortLabel(ageNum, stageKey) : "");
+
+      var badgeTd = tr.querySelector("td:nth-child(13)");
+      if (badgeTd && inlineLabel && !badgeTd.querySelector(".badge-age")) {
+        var ageSourceText = meta ? normalizeText(meta.age_source) : "";
+        var tip = ageLabelText
+          ? (ageSourceText ? ageLabelText + " (" + ageSourceText + ")" : ageLabelText)
+          : inlineLabel;
+        badgeTd.insertAdjacentHTML(
+          "beforeend",
+          " <span class='badge badge-age' title='" + escHtml(tip) + "'>" + escHtml(inlineLabel) + "</span>"
+        );
+      }
     }
   }
 
+  function hideArtistComposerBadgesInUi() {
+    var badges = document.querySelectorAll("#mpTbl tbody tr td:nth-child(13) .badge");
+    for (var i = 0; i < badges.length; i++) {
+      var el = badges[i];
+      if (el.classList.contains("badge-age") || el.classList.contains("badge-kind")) continue;
+      var txt = (el.textContent || "").trim().toLowerCase();
+      if (txt === "artist" || txt === "composer" || txt === "compser" || /^artist\b|^composer\b|^compser\b/i.test(txt)) {
+        el.style.display = "none";
+      }
+    }
+  }
+
+  window.CHRONO_PULSE_LANG_FILE = resolveLangFileName(document.documentElement.getAttribute("lang"));
   injectRowAgeBadges();
+  hideArtistComposerBadgesInUi();
   populateBadgeSelect();
   bindUi();
   renderRows();
+  applyViewMode(INIT_MODE || document.documentElement.getAttribute("data-view-mode"));
+  window.addEventListener("load", function () {
+    applyViewMode(document.documentElement.getAttribute("data-view-mode") || INIT_MODE);
+  }, { once: true });
   startBridgeHeartbeat();
   if (HELPER_PS1_MAJOR_MISMATCH && HELPER_MISMATCH_MSG) {
     showStatusBanner(HELPER_MISMATCH_MSG, "error");
