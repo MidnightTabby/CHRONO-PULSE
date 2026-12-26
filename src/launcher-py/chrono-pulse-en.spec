@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['chrono-pulse-en_1.03.14.0.py'],
+    ['chrono-pulse-en_1.03.15.0.py'],
     pathex=[],
     binaries=[],
     datas=[('cpulse.ico', '.'), ('cpulseDUP.ico', '.')],
