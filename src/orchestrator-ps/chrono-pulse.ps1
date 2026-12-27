@@ -31,8 +31,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ScriptVersion = "1.03.12.0"
-$ScriptRelease = "1.03.12.0"
+$ScriptVersion = "1.04.02.0"
+$ScriptRelease = "1.04.02.0"
 
 function Get-MajorVersionNumber {
     param([string]$VersionText)
@@ -574,6 +574,32 @@ function Resolve-HelperExecutable {
     return $null
 }
 
+function Get-HelperCliVersionText {
+    param([string]$HelperExePath)
+    if ([string]::IsNullOrWhiteSpace($HelperExePath)) {
+        return [PSCustomObject]@{ Raw = ""; Label = "" }
+    }
+    try {
+        $verOut = & $HelperExePath -version 2>$null
+        if ($LASTEXITCODE -eq 0 -and $null -ne $verOut) {
+            $raw = (@($verOut) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -First 1)
+            $raw = ([string]$raw).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                if ($raw -match '(?i)\bversion\s+v?(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)\s*(\([^)]+\))?') {
+                    $verNum = $Matches[1]
+                    $verMeta = if ($Matches[2]) { " " + $Matches[2].Trim() } else { "" }
+                    return [PSCustomObject]@{
+                        Raw   = $raw
+                        Label = "ver. $verNum$verMeta"
+                    }
+                }
+                return [PSCustomObject]@{ Raw = $raw; Label = $raw }
+            }
+        }
+    } catch {}
+    return [PSCustomObject]@{ Raw = ""; Label = "" }
+}
+
 function Resolve-HelperVersionText([string]$HelperExePath) {
     if ([string]::IsNullOrWhiteSpace($HelperExePath)) { return "ver. $ScriptVersion" }
     try {
@@ -728,6 +754,12 @@ function Format-KindContainerCell([string]$Kind, [string]$Container) {
 function Format-BadgesCellHtml([object[]]$Badges, [int]$DupCount = 0) {
     $sbB = [System.Text.StringBuilder]::new()
     $hiddenBadgeCodes = @("CP", "CHRONO-PULSE", "C-PULSE")
+    $toolAliasMap = @{
+        "EXIFTOOL"   = "ET"
+        "FFPROBE"    = "FP"
+        "FFMPEG"     = "FM"
+        "ITEXTSHARP" = "TS"
+    }
 
     if ($null -ne $Badges -and $Badges.Count -gt 0) {
         foreach ($b in $Badges) {
@@ -738,8 +770,20 @@ function Format-BadgesCellHtml([object[]]$Badges, [int]$DupCount = 0) {
             if ($hiddenBadgeCodes -contains $up) { continue }
 
             $tip = [string]$b.Tooltip
-            $extraCls = if ($up -eq "MISSMATCH" -or $up -eq "MISMATCH") { " badge-mismatch" } elseif ($up -eq "GPS") { " badge-gps" } else { "" }
-            [void]$sbB.Append("<span class='badge$extraCls' title='$(Html-Enc $tip)'>$(Html-Enc $code)</span>")
+            $displayCode = $code
+            $extraCls = ""
+
+            if ($toolAliasMap.ContainsKey($up)) {
+                $displayCode = $toolAliasMap[$up]
+                $extraCls = " badge-tool-orange"
+                if ([string]::IsNullOrWhiteSpace($tip)) { $tip = $code }
+            } elseif ($up -eq "MISSMATCH" -or $up -eq "MISMATCH") {
+                $extraCls = " badge-mismatch"
+            } elseif ($up -eq "GPS") {
+                $extraCls = " badge-gps"
+            }
+
+            [void]$sbB.Append("<span class='badge$extraCls' data-raw-code='$(Html-Enc $code)' title='$(Html-Enc $tip)'>$(Html-Enc $displayCode)</span>")
         }
     }
 

@@ -1,4 +1,4 @@
-<!-- Release: 1.03.09.5 -->
+<!-- Release: 1.04.03.0 -->
 <!DOCTYPE html>
 <html lang="__LANG_CODE__" data-theme-pref="__THEME_PREF__" data-view-mode="__INIT_MODE__" data-chart-mode="chart">
 <head>
@@ -220,6 +220,43 @@ __EXTERNAL_CSS__
     vertical-align: middle;
   }
 
+  /* External tool badges in HTML Badges column (SOURCE / TOOLING orange system) */
+  #mpTbl tbody tr td:nth-child(13) .badge.badge-tool-orange {
+    color: var(--c-orange, #ea580c);
+    background: color-mix(in srgb, var(--c-orange, #ea580c) 14%, transparent);
+    border-color: color-mix(in srgb, var(--c-orange, #ea580c) 42%, transparent);
+  }
+  html[data-theme="dark"] #mpTbl tbody tr td:nth-child(13) .badge.badge-tool-orange {
+    color: #fdba74;
+    background: rgba(249, 115, 22, 0.18);
+    border-color: rgba(251, 146, 60, 0.42);
+  }
+
+  /* Light mode: adopt Badges (.badge-age) look for TOP5 stage badge */
+  :root[data-theme="light"] .top5-stage-badge,
+  html:not([data-theme="dark"]) .top5-stage-badge {
+    color: var(--c-indigo, #4f46e5);
+    background: var(--bg, #f8fafc);
+    border-color: rgba(79, 70, 229, 0.35);
+  }
+
+  /* Dark mode: adopt TOP5 stage badge look for Badges (.badge-age) */
+  html[data-theme="dark"] #mpTbl tbody tr td:nth-child(13) .badge.badge-age,
+  html[data-theme="dark"] .badge-age {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(96, 165, 250, 0.35);
+  }
+
+  /* Inspector tab exclusive visibility (prevent stacked display) */
+  .side-inspector-drawer[data-insp-tab="timeline"] #inspTabSummary,
+  .side-inspector-drawer:not([data-insp-tab]) #inspTabSummary {
+    display: none !important;
+  }
+  .side-inspector-drawer[data-insp-tab="summary"] #inspTabTimeline {
+    display: none !important;
+  }
+
   /* Keep column visibility identical across sync and dashboard; only scroll position changes */
   html[data-view-mode="dashboard"] #mpTbl .dash-only,
   html[data-view-mode="sync"] #mpTbl .dash-only {
@@ -432,7 +469,7 @@ __ROWS_HTML__
 </table>
 </div>
 <div class="side-inspector-backdrop" id="sideInspectorBackdrop"></div>
-<aside class="side-inspector-drawer" id="sideInspector" aria-label="File inspector">
+<aside class="side-inspector-drawer" id="sideInspector" aria-label="File inspector" data-insp-tab="timeline">
   <div class="demo-insp-top">
     <div class="demo-insp-left">
       <span class="demo-status-pill is-locked" id="demoStatusPill">LOCKED</span>
@@ -1489,7 +1526,6 @@ __PREVIEW_BOX_HTML__
         if (re) {
           var m = textLower.match(re);
           if (m && m[0]) {
-            // 短い略称の誤爆を避けるため、ステージ語・年表記側で一致している場合のみ通す
             var hit = m[0].toLowerCase();
             if (hit.length >= 4 || textLower.indexOf(key.replace(/_/g, " ")) !== -1) return true;
           }
@@ -1544,6 +1580,7 @@ __PREVIEW_BOX_HTML__
     updateCards(shown, matched.length);
     updateSummaryPane(matched);
     updateScriptButtonState();
+    normalizeToolBadgesInUi();
     hideArtistComposerBadgesInUi();
   }
 
@@ -1676,10 +1713,14 @@ __PREVIEW_BOX_HTML__
 
   function setInspectorTab(tabName) {
     var isSummary = (tabName === "summary");
+    var drawer = document.getElementById("sideInspector");
     var tBtn = document.getElementById("tabTimeOrderBtn");
     var sBtn = document.getElementById("tabSummaryBtn");
     var tPane = document.getElementById("inspTabTimeline");
     var sPane = document.getElementById("inspTabSummary");
+    if (drawer) {
+      drawer.setAttribute("data-insp-tab", isSummary ? "summary" : "timeline");
+    }
     if (tBtn) {
       tBtn.classList.toggle("active", !isSummary);
       tBtn.setAttribute("aria-selected", (!isSummary).toString());
@@ -2298,6 +2339,27 @@ __PREVIEW_BOX_HTML__
     }
   }
 
+  function normalizeToolBadgesInUi() {
+    var aliasMap = {
+      "exiftool": "ET",
+      "ffprobe": "FP",
+      "ffmpeg": "FM",
+      "itextsharp": "TS"
+    };
+    var badges = document.querySelectorAll("#mpTbl tbody tr td:nth-child(13) .badge");
+    for (var i = 0; i < badges.length; i++) {
+      var el = badges[i];
+      if (el.classList.contains("badge-age") || el.classList.contains("badge-kind")) continue;
+      var raw = (el.getAttribute("data-raw-code") || el.textContent || "").trim();
+      var key = raw.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(aliasMap, key)) {
+        if (!el.getAttribute("title")) el.setAttribute("title", raw);
+        el.textContent = aliasMap[key];
+        el.classList.add("badge-tool-orange");
+      }
+    }
+  }
+
   function hideArtistComposerBadgesInUi() {
     var badges = document.querySelectorAll("#mpTbl tbody tr td:nth-child(13) .badge");
     for (var i = 0; i < badges.length; i++) {
@@ -2312,6 +2374,7 @@ __PREVIEW_BOX_HTML__
 
   window.CHRONO_PULSE_LANG_FILE = resolveLangFileName(document.documentElement.getAttribute("lang"));
   injectRowAgeBadges();
+  normalizeToolBadgesInUi();
   hideArtistComposerBadgesInUi();
   populateBadgeSelect();
   bindUi();
