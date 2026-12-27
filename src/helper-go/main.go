@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	helperVersion          = "1.03.11.0"
-	helperRelease          = "1.03.11.0" // 新しいリリース識別子へ更新
+	helperVersion          = "1.04.01.0"
+	helperRelease          = "1.04.01.0" // 新しいリリース識別子へ更新
 	helperSchemaVersion    = 1           // JSONスキーマやCLI契約が変わった場合のみインクリメント
 	maxSmallImageReadBytes = 32 * 1024 * 1024
 	maxID3TagReadBytes     = 8 * 1024 * 1024
@@ -310,6 +310,7 @@ type DashboardInfo struct {
 
 type MediaItem struct {
 	ScanSeq       int               `json:"scan_seq"`
+	ScanDatetime  string            `json:"scan_datetime"`
 	FileName      string            `json:"file_name"`
 	FullName      string            `json:"full_name"`
 	Path          string            `json:"path"`
@@ -4350,6 +4351,7 @@ func main() {
 		os.Exit(1)
 	}
 	nextSeq := lastSeq + 1
+	scanDatetime := time.Now().UTC().Format("20060102T150405Z")
 
 	totalTasks := uint64(len(tasks))
 	var nextIdx uint64
@@ -4412,6 +4414,7 @@ func main() {
 					profile,
 				)
 				item.ScanSeq = nextSeq
+				item.ScanDatetime = scanDatetime
 				results[t.index] = item
 				done := atomic.AddUint64(&completedTasks, 1)
 				emitProgress(done, done == totalTasks)
