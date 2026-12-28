@@ -41,7 +41,6 @@ Run the Go metadata helper directly from PowerShell or a terminal to scan a targ
 | `--recursive` | `false` | Scan subdirectories recursively |
 | `--tolerance` | `30` | Timestamp synchronization tolerance window in seconds |
 | `--workers` | `NumCPU` | Number of concurrent worker goroutines |
-| `--fast` | `false` | Skip deeper metadata parsing for faster scanning |
 | `--audio-check` | `false` | Run loudness analysis (`volumedetect`) when enabled |
 | `--sha256` | `false` | Compute streaming SHA-256 checksums for each file |
 | `--xxhash` | `false` | Compute XXHash64 checksums |
