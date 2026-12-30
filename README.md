@@ -1,6 +1,6 @@
 # C-PULSE: Chrono-Pulse Media Metadata & Timestamp Synchronization Engine
 
-**C-PULSE (Chrono-Pulse)** is a multi-language media metadata processing, timestamp synchronization, and timeline auditing suite. It combines a high-speed Go parallel analysis engine, a C# WinForms desktop management tool, a Python/Tkinter launcher, PowerShell orchestration scripts, and a Google Apps Script cloud integration bridge.
+**C-PULSE (Chrono-Pulse)** is a multi-language media metadata processing, timestamp synchronization, and timeline auditing suite. It combines <a href="compatibilities.md" target="_blank">a high-speed Go parallel analysis engine</a>, a C# WinForms desktop management tool, a Python/Tkinter launcher, PowerShell orchestration scripts, and a Google Apps Script cloud integration bridge.
 
 ---
 <p align="center">
