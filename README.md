@@ -3,6 +3,9 @@
 **C-PULSE (Chrono-Pulse)** is a multi-language media metadata processing, timestamp synchronization, and timeline auditing suite. It combines a high-speed Go parallel analysis engine, a C# WinForms desktop management tool, a Python/Tkinter launcher, PowerShell orchestration scripts, and a Google Apps Script cloud integration bridge.
 
 ---
+<p align="center">
+  <img src="images/Dashboard.png" alt="html Dashboard" width="67%">
+</p>
 
 ## Table of Contents
 
@@ -29,6 +32,9 @@ Managing digital media archives often involves inconsistent timestamp metadata, 
 ---
 
 ## Key Features
+<p align="center">
+  <img src="images/TimeOrder.png" alt="Time Order" width="67%">
+</p>
 
 - **High-Speed Parallel Parsing (Go Engine)**: Multi-threaded processing of media libraries to extract technical specifications, compute file hashes, inspect audio loudness, and calculate media age metrics.
 - **Filename Regex & Device Pattern Recognition**: Extracts full timestamps, calendar dates, and Unix epoch markers from file naming conventions while identifying hardware camera device categories.
@@ -123,7 +129,9 @@ go build -o cpulse_helper.exe main.go badges.go audio_compat.go filename_parse.g
 ```
 
 ### 2. Launching the Python GUI Launcher
-
+<p align="center">
+  <img src="images/Quick.png" alt="Quick Launcher" width="67%">
+</p>
 Launch the interactive Tkinter front-end:
 
 ```bash
@@ -133,7 +141,9 @@ python chrono-pulse-en.py
 The launcher automatically detects installed system tools (`ffmpeg`, `ffprobe`), configures thread allocation, and generates the underlying PowerShell execution command.
 
 ### 3. Running the C# Desktop Application
-
+<p align="center">
+  <img src="images/Simple.png" alt="one single Simple Application" width="67%">
+</p>
 Build the solution using MSBuild or Visual Studio, then launch the standalone executable:
 
 ```bash
