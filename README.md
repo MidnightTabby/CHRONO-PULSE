@@ -95,9 +95,16 @@ The behavior of C-PULSE is governed by structured JSON configuration files:
 
 - **`user.json` / `cpulse_profile.json`**: Controls scoring rules, timeline calculations, and feature toggles (such as activating 2000s media evaluation weights and filename date extraction rules).
 - **`cpulse-gsheet.json`**: Configures the cloud synchronization bridge, storing the Google Apps Script Web App URL and the global export toggle (`enabled: true/false`).
-- **`ja.lang.json`**: Localization dictionary providing translations for Japanese UI elements, technical metadata fields, error messages, and operational status indicators.
-- **`seq.json`**: Sequence tracker file containing state identifiers to maintain continuity across execution runs.
 
+- **`seq.json`**: Sequence tracker file containing state identifiers to maintain continuity across execution runs.
+- **`**.lang.json`**: Localization dictionary providing translations for Japanese UI elements, technical metadata fields, error messages, and operational status indicators.
+#### Support Languages (order by prioritize languages):
+``` text
+en, zh_cn, zh_tw, hi, es, fr, ar, bn, pt, id, ur, ru,
+de, ja, pcm, mr, vi, te, sw, tr, pnb, tl, ta, yue,
+fa, ko, am, th, jv, it, gu, kn, yo, pl, ml
+ ```
+ 
 ---
 
 ## Prerequisites & Dependencies
@@ -137,6 +144,18 @@ Launch the interactive Tkinter front-end:
 ```bash
 python chrono-pulse-en.py
 ```
+#### Sync & Dashboard:
+```text
+📁 portable/
+ ├── ⚙️ chrono-pulse-helper.exe       # helper
+ ├── 📜 chrono-pulse.template.html    #
+ ├── 📜 chrono-pulse.css              #
+ ├── ⚙️ chrono-pulse-en.exe           # Python GUI Launcher
+ ├── 📜 chrono-pulse.ps1              #
+ ├── 📜 **.lang.json                  # Optional: language
+ ├── ⚙️ ffprobe.exe                   # Optional: if already in System PATH
+ └── ⚙️ ffmpeg.exe                    # Optional: only needed with -AudioCheck
+ ```
 
 The launcher automatically detects installed system tools (`ffmpeg`, `ffprobe`), configures thread allocation, and generates the underlying PowerShell execution command.
 
@@ -153,7 +172,15 @@ msbuild CPulseMinimal.csproj /p:Configuration=Release
 # Launch application
 ./bin/Release/CPulseMinimal.exe
 ```
-
+#### Simply changes the file system create datetime and modified datetime:
+```text
+📁 portable/
+ ├── ⚙️ chrono-pulse-helper.exe          # helper
+ ├── ⚙️ cPulseSimple.exe                 # C# Desktop Application
+ ├── ⚙️ cPulseSimple.dll                 #
+ ├── 📜 cPulseSimple.runtimeconfig.json  #
+ └── 📜 **.lang.json                     # Optional language
+```
 ### 4. PowerShell Script Execution
 
 Run the orchestration engine directly in PowerShell:
